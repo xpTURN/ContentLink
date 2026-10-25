@@ -37,6 +37,12 @@ namespace xpTURN.ContentLink.Editor
 
         /// <summary>Archives written by the packer (Packed) or the engine (Engine), relative to <see cref="OutputPath"/>.</summary>
         public string[] Archives = Array.Empty<string>();
+
+        /// <summary>Content this build carries that other profiles' last builds carry too — one entry per other profile.</summary>
+        public readonly List<ContentDuplicate> Duplicates = new();
+
+        /// <summary>Other profiles whose last build is an engine archive: its files cannot be read, so it was not compared.</summary>
+        public readonly List<string> NotCompared = new();
     }
 
     /// <summary>

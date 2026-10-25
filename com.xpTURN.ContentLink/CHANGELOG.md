@@ -1,5 +1,62 @@
 # Changelog
 
+## [0.5.0] - 2026-10-25
+
+Delivery: each profile says whether its build ships in the player, downloads from a server, or both — the player build
+ships the built-in ones itself, without copying anything into the project — and a build reports the content it shares
+with other profiles' builds. Profile names must now differ by more than case. A download can trust its server by
+the server's key instead of the system's certificate check.
+
+### Building content
+- **Delivery modes** (`Profile.Delivery`): `Manual` (the default — the output path decides, as before), `BuiltIn`,
+  `Remote` and `BuiltInAndRemote`. With any but `Manual` the output path lies outside `Assets/`; `Remote` and
+  `BuiltInAndRemote` need `Packed`; a built-in profile refuses a project folder at
+  `Assets/StreamingAssets/ContentLink/<profile>` (the player build would merge it). Settings written before read
+  `Manual`. The build window has the field and a box that says where the build goes and how big the last one is.
+- **The player build ships the built-in profiles** (`ContentPlayerBuild`, a `BuildPlayerProcessor`): each one's last
+  build goes to `StreamingAssets/ContentLink/<profile>` through `BuildPlayerContext.AddAdditionalPathToStreamingAssets`,
+  for `BuildPipeline.BuildPlayer`, build profiles and the Test Runner's player run. A profile without a build, built
+  before its delivery was set, holding another profile's build, whose last build failed in a post-processor, built
+  with another archive mode, or built for another platform or a newer engine fails the player build with a message
+  that names it (`BuildResult.Failed` — the failure is thrown from `IPreprocessBuildWithReport`, where the report
+  counts it); so does a player build the processor did not prepare, an undefined delivery value, and a plan that
+  throws. A player for a platform outside the table ships only content built for that target. One line says what is
+  built in, remote and manual. A project of `Manual` profiles sees no change.
+- A build whose delivery is not `Manual` writes `ContentLinkBuild.json` (`ContentBuildStamp`) into its output: the
+  compatibility fields of a packed index, the archive mode and the time, for the player build to check; a build that
+  fails after writing it (a post-processor) takes it away.
+- **Content two profiles share.** A build compares its content files with the other profiles' last builds — a flat
+  output by its files, a packed one by its index — and reports what they share: `ContentBuildResult.Duplicates` (files,
+  bytes, the assets they likely come from) and `NotCompared` (engine archives cannot be read), on its summary line, in
+  the window's last build and at the end of Build all. Information, not a warning.
+- `ContentArchives.CheckCompatible(index, player, loads, out reason)` checks content for a player still to be built: by
+  that player's target instead of the editor's active one.
+
+### Loading content
+- `ContentRemote.BuiltInDirectoryOf(profile)`: where the player ships a built-in profile. In the editor it answers with
+  the profile's output folder (`ContentRemote.BuiltInFallback`, set by the editor), so the same code runs in Play Mode
+  — served from the project with the simulation on, from the build with it off. A `BuiltInAndRemote` profile passes it
+  as `ContentRemoteOptions.BuiltInDirectory`.
+- **Certificate pins** (`ContentRemoteOptions.CertificatePins`, off by default): `sha256/` and the base64 of the SHA-256
+  of a key's SubjectPublicKeyInfo. Set, every remote request gets a new certificate handler that accepts a server whose
+  certificate carries a pinned key in place of the system's check — a self-signed or private-CA server works; expiry
+  and host name are not checked. A refused key's pin is in `Error`. A pin that is not one, or pins with a base URL
+  that is not `https`, are an `ArgumentException` from `CheckAsync`; a request a redirect takes off `https` fails
+  without a retry. A handler set in `WebRequestOverride` takes the place of the pins. Without pins nothing changes.
+
+### Changed
+- Profile names that differ only in case or Unicode form are refused (`Main` and `main`): a profile's name is its
+  cache folder and its folder in the player, one folder on most file systems. `ContentBuildSettings.Add`, the build
+  window's Add profile and Rename refuse such a name before making it. A project with such a pair renames one.
+
+### Fixed
+- Two packed profiles whose names differ only in case shared one cache folder on a file system that ignores case: the
+  later commit replaced the other's index, its `CleanCache` deleted the other's archives, and registering the folder
+  succeeded with the other profile's content. A cache folder that holds another profile's index is no longer this
+  profile's cache: the check leaves it out of the comparison and of the offline fallback (a warning, and the reason in
+  `Error`), so online it downloads anew — a profile renamed in case only moves over — and offline it does not register
+  the other profile's content.
+
 ## [0.3.0] - 2026-10-04
 
 Downloads: `ContentRemote` keeps a `Packed` directory from a CDN in a cache — resumed, checked against MD5, with the

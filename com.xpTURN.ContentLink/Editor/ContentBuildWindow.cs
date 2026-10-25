@@ -31,6 +31,8 @@ namespace xpTURN.ContentLink.Editor
         [MenuItem(k_Menu)]
         public static void Open() => GetWindow<ContentBuildWindow>("Content Build");
 
+        void OnFocus() => m_Model?.Focused();
+
         void OnEnable()
         {
             m_Model ??= new ContentBuildWindowModel();
@@ -124,6 +126,10 @@ namespace xpTURN.ContentLink.Editor
                 new GUIContent("Name style", "PathWithoutExtension: Icons/sword · PathWithExtension: Icons/sword.png — the names change on the next catalog update"), p.NameStyle);
             if (style != p.NameStyle) m_Model.Edit(x => x.NameStyle = style, "Name style");
             PathField("Output path", p.OutputPath, v => m_Model.Edit(x => x.OutputPath = v, "Output path"));
+            var delivery = (ContentBuildSettings.DeliveryMode)EditorGUILayout.EnumPopup(
+                new GUIContent("Delivery", "Manual: the output path decides · BuiltIn: the player build ships it · Remote: uploaded, downloaded at run time · BuiltInAndRemote: both"), p.Delivery);
+            if (delivery != p.Delivery) m_Model.Edit(x => x.Delivery = delivery, "Delivery");
+            EditorGUILayout.HelpBox(m_Model.DeliveryStatus(p), MessageType.Info);
             var target = (BuildTarget)EditorGUILayout.EnumPopup(new GUIContent("Target", "NoTarget: whatever target is active. Anything else refuses to build on another target."), p.Target);
             if (target != p.Target) m_Model.Edit(x => x.Target = target, "Target");
             EditorGUILayout.LabelField("Active build target", ContentBuildWindowModel.ActiveTarget.ToString());
@@ -341,6 +347,7 @@ namespace xpTURN.ContentLink.Editor
             EditorGUILayout.LabelField("Last build (this session)", EditorStyles.boldLabel);
             var line = $"{(last.Ok ? "✔" : "✘")} '{last.Profile}' → {last.Output}   ·   {last.Files} files   ·   {last.Milliseconds:F0} ms   ·   target {last.Target}   ·   {last.Time}";
             EditorGUILayout.HelpBox(last.Ok ? line : line + "\n" + last.Errors, last.Ok ? MessageType.Info : MessageType.Error);
+            if (last.Ok && !string.IsNullOrEmpty(last.Shares)) EditorGUILayout.HelpBox(last.Shares, MessageType.Info);
             using (new EditorGUI.DisabledScope(!Directory.Exists(last.Output)))
                 if (GUILayout.Button("Show output", GUILayout.Width(100))) EditorUtility.RevealInFinder(last.Output);
         }

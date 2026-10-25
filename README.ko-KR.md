@@ -55,7 +55,7 @@ public class ItemView : MonoBehaviour
 | **고르기** | 이름(`ContentLinkSprite icon;`)이나 GUID(`ContentRef<Sprite>`)를 담는 인스펙터 필드 — 끌어다 놓기와 상태 색 |
 | **작업** | 에디터에서는 Play Mode 가 프로젝트에서 바로 로드합니다 — 작업 중엔 빌드할 것이 없습니다 |
 | **빌드** | 프로파일 · 카탈로그 · 압축 · 크기 분할 아카이브를 다루는 빌드 창, CI 용 명령줄 |
-| **출하** | 플레이어 안(`StreamingAssets`)에, 또는 CDN 에서 받기 — 바뀐 아카이브만, 이어받기와 MD5 검증 |
+| **출하** | 프로파일마다: 플레이어 안에(플레이어 빌드가 싣습니다), CDN 에서 받기로 — 바뀐 아카이브만, 이어받기와 MD5 검증 — 또는 둘 다 |
 | **로드** | 스프라이트 · 프리팹 · 오디오 · 모든 에셋 형식, 프리팹 인스턴스와 씬 — 비동기 또는 동기, 이름으로 |
 | **해제** | 자동: 모든 로드는 **스코프**(GameObject · 씬 · 앱 · 직접 만든 것)에 속하고 스코프가 끝나면 함께 갑니다 |
 | **살펴보기** | 스코프 트리 덤프, 살아 있는 참조 스냅숏, 끝내기를 잊은 스코프를 이름으로 알리는 경고 |
@@ -291,18 +291,25 @@ Play 를 누릅니다. **빌드 없이** 동작합니다: 에디터에서는 프
 프로파일마다 콘텐츠 디렉터리 하나를 빌드하고, 각각 따로 등록합니다. 콘텐츠를 따로 출하하거나 받을 때 여러 개를
 씁니다 — 본편과 DLC 팩, 또는 [로케일](#로컬라이즈-콘텐츠).
 
-| 프로파일 | 소스 루트 | 출력 경로 | Archive |
-|---|---|---|---|
-| `Main` | `Assets/Content` | `Assets/StreamingAssets/MainContent` | `Packed` |
-| `Dlc1` | `Assets/Dlc1` | `Build/Content/Dlc1` | `Packed` |
+| 프로파일 | 소스 루트 | 출력 경로 | Archive | Delivery |
+|---|---|---|---|---|
+| `Main` | `Assets/Content` | `Build/Content/Main` | `Packed` | `BuiltIn` |
+| `Dlc1` | `Assets/Dlc1` | `Build/Content/Dlc1` | `Packed` | `Remote` |
 
 추가하려면 **New profile** 에 이름을 적고 **Add** 를 누릅니다. 새 프로파일은 출력 경로 `Build/Content/<이름>`, LZ4 압축의
 `Packed` 아카이브, `Assets/ContentCatalogs/<이름>.asset` 의 카탈로그 하나로 시작합니다. **Set active** 는
 *Window > ContentLink* 메뉴 항목이 빌드할 프로파일을 고릅니다.
 
 - 소스 루트는 서로 안에 넣지 말고 **나란히** 두세요.
-- 한 루트 아래의 에셋이 다른 루트 아래의 에셋을 참조하면 그 **사본**이 자기 디렉터리로 들어갑니다. 공유하는 에셋은
-  루트를 건너 참조하지 말고 이름으로 로드하세요.
+- 한 루트 아래의 에셋이 다른 루트 아래의 에셋을 참조하면 그 **사본**이 자기 디렉터리로 들어갑니다. 공용 폴더의
+  머티리얼 · 텍스처 · 셰이더를 쓰는 디렉터리도 저마다 사본을 싣습니다 — 디스크에도, 메모리에도 디렉터리마다 한 벌.
+  공유하는 에셋은 루트를 건너 참조하지 말고 이름으로 로드하세요. 머티리얼로만 닿는 셰이더는 이름으로 로드할 수 없어,
+  그 머티리얼을 쓰는 디렉터리마다 실립니다(내장 셰이더도).
+- 빌드는 다른 프로파일의 마지막 빌드와 무엇을 함께 싣는지 알려 줍니다: 콘솔의 그 빌드 줄(`[ContentLink] built …`)과
+  창의 마지막 빌드 칸이 다른 프로파일도 싣는 파일 · 그 크기 · 그것이 왔을 법한 에셋을 적습니다. `Engine` 아카이브는
+  안을 읽을 수 없어 『견주지 못함』 으로 이름만 적습니다.
+- 프로파일 이름은 대소문자 말고도 달라야 합니다: 이름이 곧 캐시 폴더이자 플레이어 안의 폴더이고, 대부분의 파일
+  시스템에서 대소문자만 다른 둘은 한 폴더입니다.
 
 ## 빌드
 
@@ -315,6 +322,7 @@ Play 를 누릅니다. **빌드 없이** 동작합니다: 에디터에서는 프
 | **Name style** | [이름 스타일](#이름-스타일) 참고 |
 | **Source root** | 빌드할 폴더(**…** 로 고르기) |
 | **Output path** | 빌드를 쓸 곳(**…** 로 고르기) — [출력을 둘 곳](#출력을-둘-곳) 참고 |
+| **Delivery** | 빌드가 가는 곳: `Manual` · `BuiltIn` · `Remote` · `BuiltInAndRemote` — [배포 방식](#배포-방식-플레이어에-받기로-또는-둘-다) 참고. 아래 상자가 어디로 가는지와 마지막 빌드의 크기를 보여 줍니다 |
 | **Target** | `NoTarget` 은 활성 플랫폼으로 빌드. 다른 값이면 그 밖의 플랫폼에서는 빌드를 거부 |
 | **Categories** | 하위 폴더와 그 카탈로그 — [카테고리](#카테고리-디렉터리-하나에-카탈로그-여러-개) 참고 |
 | **Archive** | `None` · `Engine` · `Packed` — [아카이브 형식](#아카이브-형식) 참고 |
@@ -345,11 +353,46 @@ Play 를 누릅니다. **빌드 없이** 동작합니다: 에디터에서는 프
 
 | 출력 경로 | 어떻게 되나 |
 |---|---|
-| `Assets/StreamingAssets/` 아래 | 폴더가 플레이어 안에 들어갑니다. `Application.streamingAssetsPath/<폴더>` 를 등록 |
-| `Assets/` 밖(예: `Build/Content/Main`) | 임포트되지 않고 플레이어에도 들어가지 않습니다 — 서버에 올리거나([CDN](#cdn-에서-콘텐츠-받기)) 직접 복사 |
+| `Assets/` 밖(예: `Build/Content/Main`) | 임포트되지 않습니다. 플레이어나 서버로 가는 것은 프로파일의 [배포 방식](#배포-방식-플레이어에-받기로-또는-둘-다)이 정합니다 |
+| `Assets/StreamingAssets/` 아래 | 배포 방식 `Manual` 만: 폴더가 그대로 플레이어 안에 들어가고, 빌드한 파일이 모두 임포트됩니다. `Application.streamingAssetsPath/<폴더>` 를 등록 |
 
 출력 폴더는 비어 있거나 이전 콘텐츠 빌드여야 합니다: 다른 것이 든 폴더는 손대지 않고 빌드가 실패합니다. 엔진이 돌기
 전에 실패한 빌드는 이전 출력을 그대로 남깁니다.
+
+### 배포 방식: 플레이어에, 받기로, 또는 둘 다
+
+프로파일마다 빌드가 어디로 가는지 정합니다. 출력 경로는 빌드를 두는 곳일 뿐입니다.
+
+| Delivery | 플레이어에 | 서버에 | Archive |
+|---|---|---|---|
+| `Manual`(기본) | 출력 경로대로: `Assets/StreamingAssets/` 아래면 실립니다 | 직접 | 아무거나 |
+| `BuiltIn` | 플레이어 빌드가 `StreamingAssets/ContentLink/<프로파일>` 에 싣습니다 | — | 아무거나 |
+| `Remote` | 싣지 않습니다 | 출력 폴더를 올립니다 | `Packed` |
+| `BuiltInAndRemote` | `BuiltIn` 처럼 싣습니다 | 그것도 올립니다 | `Packed` |
+
+`Manual` 이 아니면 출력 경로는 `Assets/` 밖에 둡니다: 플레이어 빌드가 내장 프로파일의 출력을 플레이어에 직접
+넣습니다 — 임포트되는 것도, 프로젝트로 복사되는 것도 없습니다. 런타임에서는 `ContentRemote.BuiltInDirectoryOf(프로파일)`
+이 내장 프로파일이 실린 폴더입니다. 에디터에서는 그 프로파일의 출력 폴더라 같은 코드가 Play Mode 에서도 돕니다
+([시뮬레이션](#에디터-시뮬레이션)이 켜져 있으면 프로젝트가 대신하고, 꺼져 있으면 빌드에서):
+
+```csharp
+await ContentService.RegisterPackedDirectoryAsync(ContentRemote.BuiltInDirectoryOf("Base"));   // BuiltIn, Packed
+// ContentService.RegisterDirectory(ContentRemote.BuiltInDirectoryOf("Base"));                // BuiltIn, None 또는 Engine
+```
+
+`BuiltInAndRemote` 프로파일은 같은 폴더를 받기의 `BuiltInDirectory` 로 넘깁니다 — [CDN 에서 콘텐츠 받기](#cdn-에서-콘텐츠-받기)
+참고.
+
+플레이어 빌드는:
+
+- 프로파일의 **마지막 빌드**를 싣습니다: 플레이어보다 콘텐츠를 먼저 빌드하세요(CI 에서는 `tools/build-content.sh` 뒤에
+  플레이어 빌드).
+- 내장 프로파일에 빌드가 없거나, 배포 방식을 정하기 전의 빌드이거나, 다른 프로파일의 빌드를 담았거나, 후처리기에서
+  실패한 빌드이거나, 다른 아카이브 형식으로 빌드됐거나, 다른 플랫폼 · 더 새 엔진으로 빌드됐으면 **실패합니다**(패키지의
+  표에 없는 플랫폼의 플레이어는 바로 그 대상으로 빌드한 콘텐츠만 싣습니다) — 문장이 그 프로파일과 할 일을 말합니다.
+  빌드 스크립트에서는 `report.summary.result` 를 보세요.
+- 프로젝트에 `Assets/StreamingAssets/ContentLink/<프로파일>` 이 있으면 실패합니다: 플레이어가 그것을 빌드와 섞어 버립니다.
+- 한 줄을 남깁니다: 싣는 것 · 서버에 남는 것 · 직접 다루는 것.
 
 ### 설정 예
 
@@ -357,25 +400,41 @@ Play 를 누릅니다. **빌드 없이** 동작합니다: 에디터에서는 프
 
 | 필드 | 값 |
 |---|---|
-| Output path | `Assets/StreamingAssets/MainContent` |
+| Output path | `Build/Content/Main` |
+| Delivery | `BuiltIn` |
 | Archive | `None`(또는 더 작은 파일을 원하면 `Packed` + `LZ4`) |
 
 ```csharp
-var path = Path.Combine(Application.streamingAssetsPath, "MainContent");
+var path = ContentRemote.BuiltInDirectoryOf("Main");
 ContentService.RegisterDirectory(path);                      // Archive = None
 // await ContentService.RegisterPackedDirectoryAsync(path);  // Archive = Packed
 ```
+
+출력 경로가 `Assets/StreamingAssets/` 아래인 프로젝트는 그대로 돕니다: 그 배포 방식은 `Manual` 입니다.
 
 **CDN 에서 받기** — 앱을 다시 빌드하지 않고 갱신:
 
 | 필드 | 값 |
 |---|---|
 | Output path | `Build/Content/Main` |
+| Delivery | `Remote` |
 | Archive | `Packed`, Compression `LZ4`, Max archive MB `20` |
 
 빌드마다 출력 폴더를 올리고, 시작할 때 받습니다 — [CDN 에서 콘텐츠 받기](#cdn-에서-콘텐츠-받기) 참고.
 
-**본편과 내려받는 팩** — [프로파일 여러 개](#프로파일-여러-개-따로-등록하는-콘텐츠-디렉터리)처럼 각각 프로파일 하나씩.
+**앱 안에 싣고 CDN 으로 갱신** — 첫 실행은 오프라인에서도 되고, 다음 빌드부터는 바뀐 것만 받습니다:
+
+| 필드 | 값 |
+|---|---|
+| Output path | `Build/Content/Main` |
+| Delivery | `BuiltInAndRemote` |
+| Archive | `Packed`, Compression `LZ4` |
+
+플레이어는 그것을 만들 때의 빌드를 싣고, 빌드마다 `Remote` 처럼 올립니다. 시작할 때 `ContentRemote.BuiltInDirectoryOf("Main")`
+을 `BuiltInDirectory` 로 넘기면, 플레이어가 실은 것은 받지 않고 캐시로 복사하고, 오프라인이면 그것으로 물러섭니다.
+
+**본편과 내려받는 팩** — [프로파일 여러 개](#프로파일-여러-개-따로-등록하는-콘텐츠-디렉터리)처럼 각각 프로파일 하나씩: 본편은
+`BuiltIn`(또는 `BuiltInAndRemote`), 팩은 `Remote`. 팩들이 함께 쓰는 것은 본편에 두고 이름으로 로드하세요.
 
 ### 흔한 빌드 오류
 
@@ -389,6 +448,10 @@ ContentService.RegisterDirectory(path);                      // Archive = None
 | `… asset(s) under '…' belong to no category` (경고) | 그 폴더의 카테고리를 추가하세요 — 그 에셋들은 빌드되지 않았습니다 |
 | `'…' is a V1 sprite atlas under the source root` | 아틀라스를 Sprite Atlas V2 로 옮기세요 — [알아 둘 점](#알아-둘-점) 참고 |
 | `profile is for … but the active build target is …` | 플랫폼을 바꾸거나 *Target* 을 `NoTarget` 으로 |
+| `delivery … needs the Packed archive` | *Archive* 를 `Packed` 로: 받기는 Packed 디렉터리만 다룹니다 |
+| `output path '…' is inside Assets/ but delivery is …` | *Output path* 를 `Assets/` 밖으로(또는 *Delivery* 를 `Manual` 로) |
+| `'Assets/StreamingAssets/ContentLink/…' exists in the project` | 그 폴더를 지우거나 이름을 바꾸세요 |
+| `profile name '…' differs from profile '…' only in case or Unicode form` | 둘 중 한 프로파일의 이름을 바꾸세요 |
 
 ### 명령줄로 빌드
 
@@ -609,7 +672,7 @@ h.Dispose();   // 돌려주기 — 또는 스코프에 넘기기: scope.Attach(h
 ```csharp
 var options = new ContentRemoteOptions
 {
-    BuiltInDirectory = Path.Combine(Application.streamingAssetsPath, "MainContent"),   // 선택: 앱이 함께 싣는 사본
+    BuiltInDirectory = ContentRemote.BuiltInDirectoryOf("Main"),   // 선택: 배포 방식 BuiltInAndRemote 가 함께 싣는 사본
     RetryCount = 3,
     Timeout = 30,
 };
@@ -636,15 +699,48 @@ else
 - 폴더가 등록된 채로 받아도 안전합니다. 다음에 그 폴더를 등록할 때 반영됩니다.
 - 에디터에서 시뮬레이션이 켜져 있으면 확인이 요청 없이 프로젝트에서 답합니다. 실제 받기를 해 보려면 시뮬레이션을
   끄세요.
+- 다른 프로파일의 빌드를 담은 캐시 폴더 — 대소문자만 다른 두 이름은 대부분의 파일 시스템에서 한 폴더입니다 — 는 이
+  프로파일의 캐시로 쓰지 않습니다: 확인이 새로 받거나, 오프라인이면 그것으로 물러서지 않고 `remote.Error` 로 알립니다.
 
 | 옵션 | 기본 | 뜻 |
 |---|---|---|
 | `CacheRoot` | `persistentDataPath/ContentLink` | 캐시가 놓일 곳: `<CacheRoot>/<profile>` |
-| `BuiltInDirectory` | 없음 | 앱이 함께 싣는 Packed 빌드 |
+| `BuiltInDirectory` | 없음 | 앱이 함께 싣는 Packed 빌드 — 배포 방식 `BuiltInAndRemote` 면 `ContentRemote.BuiltInDirectoryOf(프로파일)` |
 | `Timeout` | `0`(없음) | 새 바이트 없이 이만큼 초가 지나면 요청을 다시 시도 |
 | `RetryCount` | `0` | 요청마다 재시도 횟수 |
 | `VerifyCachedFiles` | `false` | 이미 캐시된 파일의 MD5 도 검사 |
 | `WebRequestOverride`, `TransformUrl` | 없음 | 모든 요청(헤더)이나 URL(서명)을 조정 |
+| `CertificatePins` | 없음 | 시스템 검증 대신 서버의 키로 믿음 — 아래 참고 |
+
+**사설 · 자체 서명 인증서의 서버.** 서버의 인증서는 시스템이 검증합니다. 그래서 자체 서명 서버나 기기가 믿지 않는
+CA 가 서명한 서버는 거부됩니다(`remote.Error` 에 `SSL CA certificate error`). CA 를 기기의 신뢰 저장소에 넣거나 —
+macOS 키체인에 넣은 CA 는 코드 없이 믿습니다 — 서버의 키를 핀으로 지정하세요:
+
+```csharp
+options.CertificatePins = new[]
+{
+    "sha256/<서버 키의 SHA-256 을 base64 로>",
+    "sha256/<다음 키 — 서버의 키를 바꾸는 동안>",
+};
+```
+
+핀은 `sha256/` 뒤에 이 줄의 출력을 붙인 것입니다(이 줄은 base64 만 냅니다):
+
+```sh
+openssl s_client -connect cdn.internal.example:443 -servername cdn.internal.example </dev/null 2>/dev/null \
+  | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl enc -base64
+```
+
+- 핀은 시스템 검증을 대신합니다: 키가 핀에 있는 서버를 받아들이고, 만료와 호스트 이름은 보지 않습니다. 거부된
+  키의 핀은 `remote.Error` 에 나옵니다.
+- 리다이렉트가 닿는 호스트마다 핀을 넣으세요. 핀이 있으면 기준 URL 은 `https` 여야 하고, 리다이렉트로 `https` 를
+  벗어난 요청은 실패합니다.
+- `WebRequestOverride` 에서 단 처리기가 핀을 대신합니다. 요청마다 새로 만드세요 — 엔진이 요청과 함께 처리기를
+  버립니다.
+- macOS 플레이어(Mono · IL2CPP)에서 확인했습니다. Unity 문서는 Android · iOS 에서도 인증서 처리기를 지원한다고
+  하고 — iOS · tvOS · visionOS 는 arbitrary loads 를 켤 때만 — WebGL 은 지원하지 않습니다. 이 플랫폼들은 확인하지
+  않았습니다.
+- 플레이어는 거부한 인증서마다 `Curl error 60 …` 을 오류로 로그합니다 — 핀이 있든 없든.
 
 ## 로컬라이즈 콘텐츠
 
@@ -756,6 +852,9 @@ Unity Localization 패키지를 쓴다면 문자열 번역은 그 패키지에 �
 - **콘텐츠 씬이 로드되는 도중에 Play Mode 를 멈추지 마세요** — 6000.6 에디터가 ContentLink 유무와 관계없이 그 경우
   크래시할 수 있습니다.
 - **에디터에서는 `Resources.UnloadAsset` 이 아무것도 언로드하지 않습니다.** `res:` 에셋의 해제는 플레이어에서 확인하세요.
+- **Android 는 실기에서 확인하지 않았습니다.** 내장 `Packed` 프로파일은 플레이어의 StreamingAssets 에서 파일 API 로
+  읽는데, 그것은 APK 안에 닿지 않습니다. Android 에서는 `BuiltInAndRemote` 를 권합니다: 캐시로의 복사가 실린 빌드를
+  `UnityWebRequest` 로 읽습니다.
 
 ## 라이선스
 

@@ -35,6 +35,6 @@ tests/LinkTests/*.sln
 tests/LinkTests/*.slnx
 tests/LinkTests/*.csproj
 
-**/TestContent/Generated/UtilityTest_*
-**/TestContent/Generated/Probe_*
+**/TestContent/Generated/
+**/TestContent/Generated.meta
 **/TestContent/*/SimTemp*

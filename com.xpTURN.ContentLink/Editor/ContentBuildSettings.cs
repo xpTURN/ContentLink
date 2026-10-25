@@ -19,6 +19,16 @@ namespace xpTURN.ContentLink.Editor
     {
         public enum ArchiveMode { None, Engine, Packed }              // None: flat files; Engine: the engine's single archive; Packed: archives split by size
         public enum CompressionKind { Uncompressed, LZ4, LZMA }       // the engine's presets that mean something here
+        public enum DeliveryMode { Manual, BuiltIn, Remote, BuiltInAndRemote }   // Manual: the output path decides (under Assets/StreamingAssets the player carries it); the others: the player build and the server do
+
+        /// <summary>The folder under StreamingAssets a built-in profile's build is shipped in: StreamingAssets/ContentLink/&lt;profile&gt;.</summary>
+        public const string PlayerFolder = ContentRemote.BuiltInFolder;   // where the runtime looks for it
+
+        public static bool ShipsInPlayer(DeliveryMode delivery) => delivery == DeliveryMode.BuiltIn || delivery == DeliveryMode.BuiltInAndRemote;
+        public static bool Downloads(DeliveryMode delivery) => delivery == DeliveryMode.Remote || delivery == DeliveryMode.BuiltInAndRemote;
+
+        /// <summary>The project folder that would land where the player build ships <paramref name="profile"/>: Assets/StreamingAssets/ContentLink/&lt;profile&gt;.</summary>
+        public static string ProjectFolderInPlayer(string profile) => $"Assets/StreamingAssets/{PlayerFolder}/{profile}";
 
         /// <summary>A category: the catalog it writes and the sub folder it takes. Names stay relative to the profile root, not to the sub folder.</summary>
         [Serializable]
@@ -57,6 +67,7 @@ namespace xpTURN.ContentLink.Editor
             public BuildTarget Target = BuildTarget.NoTarget;          // NoTarget = whatever target is active; else refuse other targets
             public string[] PostProcessors = Array.Empty<string>();    // assembly qualified type names, run in this order
             public string Partitioner = "";                            // Packed: the IContentArchivePartitioner type name; "" = the built-in hash trie
+            public DeliveryMode Delivery = DeliveryMode.Manual;        // where the build goes: the player, a server, both — Manual leaves it to the output path
         }
 
         [SerializeField] int m_Version = 1;
@@ -111,6 +122,18 @@ namespace xpTURN.ContentLink.Editor
             return null;
         }
 
+        /// <summary>A profile whose name equals <paramref name="name"/> ignoring case and Unicode form — one folder on most file systems — or null.</summary>
+        public Profile FindAlike(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            foreach (var p in Profiles)
+                if (p != null && SameName(p.Name, name)) return p;
+            return null;
+        }
+
+        public static bool SameName(string a, string b)
+            => !string.IsNullOrEmpty(a) && !string.IsNullOrEmpty(b) && string.Equals(ContentLinkEditorUtility.Composed(a), ContentLinkEditorUtility.Composed(b), StringComparison.OrdinalIgnoreCase);
+
         public bool SetActive(string name)
         {
             if (Find(name) == null) return false;
@@ -123,7 +146,7 @@ namespace xpTURN.ContentLink.Editor
         public Profile Add(string name)
         {
             EnsureDefaults();
-            if (string.IsNullOrEmpty(name) || Find(name) != null) return null;
+            if (string.IsNullOrEmpty(name) || Find(name) != null || FindAlike(name) != null) return null;
             var profile = new Profile
             {
                 Name = name,
@@ -201,8 +224,15 @@ namespace xpTURN.ContentLink.Editor
             else
             {
                 int same = 0;
-                foreach (var p in Profiles) if (p != null && p.Name == profile.Name) ++same;
+                Profile alike = null;
+                foreach (var p in Profiles)
+                {
+                    if (p == null) continue;
+                    if (p.Name == profile.Name) ++same;
+                    else if (alike == null && SameName(p.Name, profile.Name)) alike = p;
+                }
                 if (same > 1) errors.Add($"profile name '{profile.Name}' is used {same} times");
+                else if (alike != null) errors.Add($"profile name '{profile.Name}' differs from profile '{alike.Name}' only in case or Unicode form — the name is the profile's cache folder and its folder in the player, one folder on most file systems: rename one");
             }
 
             if (string.IsNullOrEmpty(profile.SourceRoot)) errors.Add("source root is empty");
@@ -306,6 +336,7 @@ namespace xpTURN.ContentLink.Editor
 
             if (!Enum.IsDefined(typeof(ArchiveMode), profile.Archive)) errors.Add($"archive mode {(int)profile.Archive} is not an ArchiveMode");
             if (!Enum.IsDefined(typeof(CompressionKind), profile.Compression)) errors.Add($"compression {(int)profile.Compression} is not a CompressionKind");
+            ValidateDelivery(profile, errors);
 
             if (profile.Target != BuildTarget.NoTarget && profile.Target != EditorUserBuildSettings.activeBuildTarget)
                 errors.Add($"profile is for {profile.Target} but the active build target is {EditorUserBuildSettings.activeBuildTarget}");
@@ -323,6 +354,30 @@ namespace xpTURN.ContentLink.Editor
                 if (categoryErrors == null) return;
                 categoryErrors.Add((row, error));
                 if (other >= 0) categoryErrors.Add((other, error));
+            }
+        }
+
+        /// <summary>
+        /// The delivery rules alone — the player build checks them again before it ships a profile. Nothing for Manual: its output
+        /// path decides as before.
+        /// </summary>
+        public void ValidateDelivery(Profile profile, List<string> errors)
+        {
+            if (!Enum.IsDefined(typeof(DeliveryMode), profile.Delivery)) { errors.Add($"delivery {(int)profile.Delivery} is not a DeliveryMode"); return; }
+            if (profile.Delivery == DeliveryMode.Manual) return;
+            if (Downloads(profile.Delivery) && profile.Archive != ArchiveMode.Packed)
+                errors.Add($"delivery {profile.Delivery} needs the Packed archive: downloads handle packed directories only");
+            if (!string.IsNullOrEmpty(profile.OutputPath) && ContentBuildRunner.InsideAssets(profile.OutputPath))
+                errors.Add($"output path '{profile.OutputPath}' is inside Assets/ but delivery is {profile.Delivery}: the delivery decides what the player carries — put the output outside Assets/ (under StreamingAssets the player would carry it a second time, elsewhere in Assets/ every built file is imported)");
+            if (ShipsInPlayer(profile.Delivery) && !string.IsNullOrEmpty(profile.Name))
+            {
+                var folder = ProjectFolderInPlayer(profile.Name);
+                bool there = AssetDatabase.IsValidFolder(folder) || System.IO.Directory.Exists(folder);
+                Profile writes = null;
+                foreach (var p in Profiles)
+                    if (p != null && !ReferenceEquals(p, profile) && p.Delivery == DeliveryMode.Manual && IsInside(folder, p.OutputPath)) { writes = p; break; }
+                if (there || writes != null)
+                    errors.Add($"'{folder}' {(writes != null ? $"is the output of profile '{writes.Name}'" : "exists in the project")} — the player build ships this profile's build at StreamingAssets/{PlayerFolder}/{profile.Name}: remove or rename that folder (files of the same name fail the player build, other files would be merged into it)");
             }
         }
 

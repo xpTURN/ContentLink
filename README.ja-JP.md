@@ -56,7 +56,7 @@ public class ItemView : MonoBehaviour
 | **選ぶ** | 名前（`ContentLinkSprite icon;`）や GUID（`ContentRef<Sprite>`）を保持するインスペクターのフィールド — ドラッグ＆ドロップと状態の色 |
 | **作業** | エディターでは Play Mode がプロジェクトから直接ロードします — 作業中にビルドするものはありません |
 | **ビルド** | プロファイル・カタログ・圧縮・サイズ分割アーカイブを扱うビルドウィンドウと、CI 向けのコマンドライン |
-| **出荷** | プレイヤーの中（`StreamingAssets`）に、または CDN からダウンロード — 変わったアーカイブだけ、再開と MD5 検証つき |
+| **出荷** | プロファイルごとに：プレイヤーの中に（プレイヤービルドが同梱します）、CDN からダウンロード — 変わったアーカイブだけ、再開と MD5 検証つき — またはその両方 |
 | **ロード** | スプライト・プレハブ・オーディオ・あらゆるアセット型、プレハブのインスタンスとシーン — 非同期でも同期でも、名前で |
 | **解放** | 自動: すべてのロードは **スコープ**（GameObject・シーン・アプリ・自分で作ったもの）に属し、スコープが終わるとともに去ります |
 | **調べる** | スコープツリーのダンプ、生きている参照のスナップショット、終え忘れたスコープを名指しする警告 |
@@ -297,18 +297,25 @@ Play を押します。**ビルドなしで** 動きます: エディターで�
 プロファイルごとにコンテンツディレクトリをひとつビルドし、それぞれ別に登録します。コンテンツを別々に出荷・ダウンロードする
 ときに複数使います — 本編と DLC パック、あるいは [ロケール](#ローカライズされたコンテンツ)。
 
-| プロファイル | ソースルート | 出力パス | Archive |
-|---|---|---|---|
-| `Main` | `Assets/Content` | `Assets/StreamingAssets/MainContent` | `Packed` |
-| `Dlc1` | `Assets/Dlc1` | `Build/Content/Dlc1` | `Packed` |
+| プロファイル | ソースルート | 出力パス | Archive | Delivery |
+|---|---|---|---|---|
+| `Main` | `Assets/Content` | `Build/Content/Main` | `Packed` | `BuiltIn` |
+| `Dlc1` | `Assets/Dlc1` | `Build/Content/Dlc1` | `Packed` | `Remote` |
 
 追加するには **New profile** に名前を書いて **Add** を押します。新しいプロファイルは、出力パス `Build/Content/<名前>`、LZ4
 圧縮の `Packed` アーカイブ、`Assets/ContentCatalogs/<名前>.asset` のカタログひとつで始まります。**Set active** は
 *Window > ContentLink* のメニュー項目がビルドするプロファイルを選びます。
 
 - ソースルートは互いの中に入れず、**並べて** 置いてください。
-- あるルートの下のアセットが別のルートの下のアセットを参照すると、その **コピー** が自分のディレクトリに入ります。共有する
-  アセットはルートをまたいで参照せず、名前でロードしてください。
+- あるルートの下のアセットが別のルートの下のアセットを参照すると、その **コピー** が自分のディレクトリに入ります。共有
+  フォルダーのマテリアル・テクスチャ・シェーダーを使うディレクトリも、それぞれコピーを持ちます — ディスクにもメモリにも、
+  ディレクトリごとに一つずつ。共有するアセットはルートをまたいで参照せず、名前でロードしてください。マテリアルからしか
+  届かないシェーダーは名前でロードできず、そのマテリアルを使うディレクトリごとに入ります（組み込みシェーダーも）。
+- ビルドは、ほかのプロファイルの最後のビルドと何を共有しているかを知らせます: コンソールのそのビルドの行
+  （`[ContentLink] built …`）とウィンドウの最後のビルド欄に、ほかのプロファイルも持つファイル・その大きさ・由来らしい
+  アセットが出ます。`Engine` アーカイブは中を読めないので「比較できない」として名前だけ出ます。
+- プロファイル名は大文字小文字以外でも違えてください: 名前はキャッシュフォルダーであり、プレイヤーの中のフォルダーでも
+  あります。多くのファイルシステムでは大文字小文字だけが違う二つは同じフォルダーです。
 
 ## ビルド
 
@@ -321,6 +328,7 @@ Play を押します。**ビルドなしで** 動きます: エディターで�
 | **Name style** | [名前のスタイル](#名前のスタイル) 参照 |
 | **Source root** | ビルドするフォルダー（**…** で選ぶ） |
 | **Output path** | ビルドを書く場所（**…** で選ぶ）— [出力の置き場所](#出力の置き場所) 参照 |
+| **Delivery** | ビルドの行き先: `Manual`・`BuiltIn`・`Remote`・`BuiltInAndRemote` — [配布方法](#配布方法delivery) 参照。下のボックスに行き先と最後のビルドの大きさが出ます |
 | **Target** | `NoTarget` はアクティブなプラットフォーム向けにビルド。別の値なら、ほかのプラットフォームではビルドを拒否 |
 | **Categories** | サブフォルダーとそのカタログ — [カテゴリ](#カテゴリ-ひとつのディレクトリに複数のカタログ) 参照 |
 | **Archive** | `None`・`Engine`・`Packed` — [アーカイブ形式](#アーカイブ形式) 参照 |
@@ -351,11 +359,49 @@ Play を押します。**ビルドなしで** 動きます: エディターで�
 
 | 出力パス | どうなるか |
 |---|---|
-| `Assets/StreamingAssets/` の下 | フォルダーがプレイヤーに同梱されます。`Application.streamingAssetsPath/<フォルダー>` を登録 |
-| `Assets/` の外（例: `Build/Content/Main`） | インポートされず、プレイヤーにも入りません — サーバーに上げる（[CDN](#cdn-からコンテンツをダウンロードする)）か自分でコピー |
+| `Assets/` の外（例: `Build/Content/Main`） | インポートされません。プレイヤーやサーバーに行くものはプロファイルの [配布方法](#配布方法delivery) が決めます |
+| `Assets/StreamingAssets/` の下 | 配布方法 `Manual` のみ: フォルダーがそのままプレイヤーに同梱され、ビルドしたファイルはすべてインポートされます。`Application.streamingAssetsPath/<フォルダー>` を登録 |
 
 出力フォルダーは空か、以前のコンテンツビルドでなければなりません: ほかのものが入ったフォルダーには手を付けず、ビルドが
 失敗します。エンジンが走る前に失敗したビルドは、以前の出力をそのまま残します。
+
+### 配布方法（Delivery）
+
+プロファイルごとに、ビルドの行き先を決めます。出力パスはビルドを置く場所にすぎません。
+
+| Delivery | プレイヤーに | サーバーに | Archive |
+|---|---|---|---|
+| `Manual`（既定） | 出力パスのとおり: `Assets/StreamingAssets/` の下なら同梱されます | 自分で | 何でも |
+| `BuiltIn` | プレイヤービルドが `StreamingAssets/ContentLink/<プロファイル>` に同梱します | — | 何でも |
+| `Remote` | 同梱しません | 出力フォルダーをアップロード | `Packed` |
+| `BuiltInAndRemote` | `BuiltIn` と同じく同梱 | それもアップロード | `Packed` |
+
+`Manual` 以外なら、出力パスは `Assets/` の外に置きます: プレイヤービルドが組み込みプロファイルの出力をプレイヤーに直接
+入れます — インポートされるものも、プロジェクトにコピーされるものもありません。実行時には
+`ContentRemote.BuiltInDirectoryOf(プロファイル)` が組み込みプロファイルの入ったフォルダーです。エディターではそのプロファイルの
+出力フォルダーなので、同じコードが Play Mode でも動きます（[シミュレーション](#エディターシミュレーション) がオンならプロジェクト
+から、オフならビルドから）:
+
+```csharp
+await ContentService.RegisterPackedDirectoryAsync(ContentRemote.BuiltInDirectoryOf("Base"));   // BuiltIn、Packed
+// ContentService.RegisterDirectory(ContentRemote.BuiltInDirectoryOf("Base"));                // BuiltIn、None または Engine
+```
+
+`BuiltInAndRemote` のプロファイルは、同じフォルダーをダウンロードの `BuiltInDirectory` に渡します —
+[CDN からコンテンツをダウンロードする](#cdn-からコンテンツをダウンロードする) 参照。
+
+プレイヤービルドは:
+
+- プロファイルの **最後のビルド** を同梱します: プレイヤーより先にコンテンツをビルドしてください（CI では
+  `tools/build-content.sh` のあとにプレイヤービルド）。
+- 組み込みプロファイルにビルドがない、配布方法を決める前のビルドである、ほかのプロファイルのビルドが入っている、
+  ポストプロセッサーで失敗したビルドである、別のアーカイブ形式でビルドされている、ほかのプラットフォームやより新しい
+  エンジンでビルドされている — そのとき **失敗します**（パッケージの表にないプラットフォームのプレイヤーは、まさにその
+  ターゲットでビルドしたコンテンツだけを載せます）。メッセージがそのプロファイルとすべきことを言います。ビルドスクリプト
+  では `report.summary.result` を見てください。
+- プロジェクトに `Assets/StreamingAssets/ContentLink/<プロファイル>` があると失敗します: プレイヤーがそれをビルドと混ぜて
+  しまいます。
+- 一行を残します: 同梱するもの・サーバーに残るもの・自分で扱うもの。
 
 ### 設定の例
 
@@ -363,26 +409,43 @@ Play を押します。**ビルドなしで** 動きます: エディターで�
 
 | フィールド | 値 |
 |---|---|
-| Output path | `Assets/StreamingAssets/MainContent` |
+| Output path | `Build/Content/Main` |
+| Delivery | `BuiltIn` |
 | Archive | `None`（ファイルを小さくしたいなら `Packed` + `LZ4`） |
 
 ```csharp
-var path = Path.Combine(Application.streamingAssetsPath, "MainContent");
+var path = ContentRemote.BuiltInDirectoryOf("Main");
 ContentService.RegisterDirectory(path);                      // Archive = None
 // await ContentService.RegisterPackedDirectoryAsync(path);  // Archive = Packed
 ```
+
+出力パスが `Assets/StreamingAssets/` の下にあるプロジェクトはそのまま動きます: その配布方法は `Manual` です。
 
 **CDN からダウンロード** — アプリをビルドし直さずに更新:
 
 | フィールド | 値 |
 |---|---|
 | Output path | `Build/Content/Main` |
+| Delivery | `Remote` |
 | Archive | `Packed`、Compression `LZ4`、Max archive MB `20` |
 
 ビルドのたびに出力フォルダーをアップロードし、起動時にダウンロードします — [CDN からコンテンツをダウンロードする](#cdn-からコンテンツをダウンロードする) 参照。
 
+**アプリに同梱し、CDN で更新** — 初回はオフラインでも動き、次のビルドからは変わったものだけをダウンロードします:
+
+| フィールド | 値 |
+|---|---|
+| Output path | `Build/Content/Main` |
+| Delivery | `BuiltInAndRemote` |
+| Archive | `Packed`、Compression `LZ4` |
+
+プレイヤーは作ったときのビルドを同梱し、ビルドのたびに `Remote` と同じようにアップロードします。起動時に
+`ContentRemote.BuiltInDirectoryOf("Main")` を `BuiltInDirectory` に渡すと、プレイヤーが同梱したものはダウンロードせずに
+キャッシュへコピーし、オフラインならそれに戻ります。
+
 **本編とダウンロードするパック** — [複数のプロファイル](#複数のプロファイル-別々に登録するコンテンツディレクトリ) のように、それぞれ
-プロファイルひとつずつ。
+プロファイルひとつずつ: 本編は `BuiltIn`（または `BuiltInAndRemote`）、パックは `Remote`。パックが共有するものは本編に
+置き、名前でロードしてください。
 
 ### よくあるビルドエラー
 
@@ -396,6 +459,10 @@ ContentService.RegisterDirectory(path);                      // Archive = None
 | `… asset(s) under '…' belong to no category`（警告） | そのフォルダーのカテゴリを追加してください — それらのアセットはビルドされていません |
 | `'…' is a V1 sprite atlas under the source root` | アトラスを Sprite Atlas V2 に移してください — [知っておくこと](#知っておくこと) 参照 |
 | `profile is for … but the active build target is …` | プラットフォームを切り替えるか、*Target* を `NoTarget` に |
+| `delivery … needs the Packed archive` | *Archive* を `Packed` に: ダウンロードは Packed ディレクトリだけを扱います |
+| `output path '…' is inside Assets/ but delivery is …` | *Output path* を `Assets/` の外へ（または *Delivery* を `Manual` に） |
+| `'Assets/StreamingAssets/ContentLink/…' exists in the project` | そのフォルダーを消すか、名前を変えてください |
+| `profile name '…' differs from profile '…' only in case or Unicode form` | 二つのプロファイルの一方の名前を変えてください |
 
 ### コマンドラインでビルドする
 
@@ -621,7 +688,7 @@ h.Dispose();   // 返す — またはスコープに渡す: scope.Attach(h)
 ```csharp
 var options = new ContentRemoteOptions
 {
-    BuiltInDirectory = Path.Combine(Application.streamingAssetsPath, "MainContent"),   // 任意: アプリが同梱するコピー
+    BuiltInDirectory = ContentRemote.BuiltInDirectoryOf("Main"),   // 任意: 配布方法 BuiltInAndRemote が同梱するコピー
     RetryCount = 3,
     Timeout = 30,
 };
@@ -649,15 +716,49 @@ else
 - フォルダーを登録したままダウンロードしても安全です。次にそのフォルダーを登録したときに反映されます。
 - エディターでシミュレーションがオンなら、確認はリクエストなしにプロジェクトから答えます。実際のダウンロードを試すには
   シミュレーションをオフにしてください。
+- ほかのプロファイルのビルドが入ったキャッシュフォルダー — 大文字小文字だけが違う二つの名前は、多くのファイルシステムで
+  同じフォルダーです — は、このプロファイルのキャッシュとして使いません: 確認が新しくダウンロードするか、オフラインなら
+  それに戻らず `remote.Error` で知らせます。
 
 | オプション | 既定 | 意味 |
 |---|---|---|
 | `CacheRoot` | `persistentDataPath/ContentLink` | キャッシュの置き場所: `<CacheRoot>/<profile>` |
-| `BuiltInDirectory` | なし | アプリが同梱する Packed ビルド |
+| `BuiltInDirectory` | なし | アプリが同梱する Packed ビルド — 配布方法 `BuiltInAndRemote` なら `ContentRemote.BuiltInDirectoryOf(プロファイル)` |
 | `Timeout` | `0`（なし） | 新しいバイトが来ないままこの秒数が過ぎると、リクエストをやり直す |
 | `RetryCount` | `0` | リクエストごとのリトライ回数 |
 | `VerifyCachedFiles` | `false` | すでにキャッシュされたファイルの MD5 も検査 |
 | `WebRequestOverride`、`TransformUrl` | なし | すべてのリクエスト（ヘッダー）や URL（署名）を調整 |
+| `CertificatePins` | なし | システムの検証の代わりにサーバーの鍵で信頼する — 下記参照 |
+
+**プライベート CA・自己署名証明書のサーバー。** サーバーの証明書はシステムが検証します。そのため自己署名のサーバーや、
+端末が信頼しない CA が署名したサーバーは拒否されます（`remote.Error` に `SSL CA certificate error`）。CA を端末の
+信頼ストアに入れるか — macOS のキーチェーンに入れた CA はコードなしで信頼されます — サーバーの鍵をピンで指定します:
+
+```csharp
+options.CertificatePins = new[]
+{
+    "sha256/<サーバー鍵の SHA-256 の base64>",
+    "sha256/<次の鍵 — サーバーの鍵を入れ替える間>",
+};
+```
+
+ピンは `sha256/` の後にこの行の出力を付けたものです（この行は base64 だけを出力します）:
+
+```sh
+openssl s_client -connect cdn.internal.example:443 -servername cdn.internal.example </dev/null 2>/dev/null \
+  | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl enc -base64
+```
+
+- ピンはシステムの検証の代わりになります: 鍵がピンにあるサーバーを受け入れ、有効期限とホスト名は確認しません。
+  拒否された鍵のピンは `remote.Error` に出ます。
+- リダイレクト先のホストごとにピンを入れてください。ピンがあるとベース URL は `https` でなければならず、
+  リダイレクトで `https` を外れたリクエストは失敗します。
+- `WebRequestOverride` で設定したハンドラーがピンの代わりになります。リクエストごとに新しく作ってください —
+  エンジンはリクエストと一緒にハンドラーを破棄します。
+- macOS プレイヤー（Mono・IL2CPP）で確認しました。Unity のドキュメントでは Android・iOS でも証明書ハンドラーが
+  使え — iOS・tvOS・visionOS は arbitrary loads を有効にしたときだけ — WebGL では使えません。これらの
+  プラットフォームは確認していません。
+- プレイヤーは拒否した証明書ごとに `Curl error 60 …` をエラーとしてログに出します — ピンの有無に関わらず。
 
 ## ローカライズされたコンテンツ
 
@@ -773,6 +874,9 @@ GUID は保たれます）。
 - **コンテンツシーンのロード中に Play Mode を止めないでください** — 6000.6 のエディターは、ContentLink の有無に関係なく
   その場合にクラッシュすることがあります。
 - **エディターでは `Resources.UnloadAsset` は何もアンロードしません。** `res:` アセットの解放はプレイヤーで確かめてください。
+- **Android は実機で確かめていません。** 組み込みの `Packed` プロファイルはプレイヤーの StreamingAssets からファイル API で
+  読みますが、それは APK の中に届きません。Android では `BuiltInAndRemote` を勧めます: キャッシュへのコピーが同梱された
+  ビルドを `UnityWebRequest` で読みます。
 
 ## ライセンス
 

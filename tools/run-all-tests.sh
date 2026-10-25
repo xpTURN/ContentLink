@@ -13,8 +13,9 @@
 # "ALL PASS" or "<n> FAIL", so its console output is parsed.
 #
 # EditMode runs first on purpose: its TestContentBuildTests.S0 builds the test
-# content directories (StreamingAssets/ContentLinkTests/{A,B,C}) that every
-# PlayMode fixture's prebuild hook only validates. The Unity project must not be
+# content directories (StreamingAssets/ContentLinkTests/{A,B,C}) and
+# DeliveryEditorTests the delivery profiles' builds (Build/DeliveryTests) that
+# every PlayMode fixture's prebuild hook only validates. The Unity project must not be
 # open in another editor instance (batch mode needs the project lock).
 #
 # Usage:
@@ -223,6 +224,10 @@ EXPECTED_SKIPS = {
         "xpTURN.ContentLink.Tests.ResourcesSourceTests.T22_Release_UnloadsInAPlayer_SameObject_SamePath_TheSwitch",
         "xpTURN.ContentLink.Tests.ResourcesSourceTests.T23_APrefab_LeavesWithTheSweep",
         "xpTURN.ContentLink.Tests.ResourcesSourceTests.T28_ASweepKeepsADeferral_AndTheSwitchOffLeavesItToTheSweep",
+        "xpTURN.ContentLink.Tests.DeliveryPlayerTests.T17a_APackedBuiltInProfile_RegistersAndLoads",
+        "xpTURN.ContentLink.Tests.DeliveryPlayerTests.T17b_AFlatBuiltInProfile_WithItsStamp_RegistersAndLoads",
+        "xpTURN.ContentLink.Tests.DeliveryPlayerTests.T18_BuiltInAndRemote_WithNoServer_CopiesTheShippedBuild",
+        "xpTURN.ContentLink.Tests.DeliveryPlayerTests.T19_ARemoteProfile_IsNotInThePlayer",
     },
     "Unity: linktests-player": {     # editor-only fixtures leave one ignored test each in a player
         "xpTURN.ContentLink.Tests.SimulationProbeTests.EditorOnly",

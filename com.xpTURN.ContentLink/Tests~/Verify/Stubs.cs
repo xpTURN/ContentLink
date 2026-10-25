@@ -750,7 +750,7 @@ namespace UnityEditor
         protected void Save(bool saveAsText) { SaveCount++; }
         public static void ResetForTests() { s_Instance = null; SaveCount = 0; }
     }
-    public enum BuildTarget { NoTarget = -2, StandaloneOSX = 2, StandaloneWindows = 5, iOS = 9, Android = 13, StandaloneWindows64 = 19, StandaloneLinux64 = 24 }
+    public enum BuildTarget { NoTarget = -2, StandaloneOSX = 2, StandaloneWindows = 5, iOS = 9, Android = 13, StandaloneWindows64 = 19, WebGL = 20, StandaloneLinux64 = 24 }
     public static class EditorUserBuildSettings { public static BuildTarget activeBuildTarget = BuildTarget.StandaloneOSX; }
     public static class Menu { public static void SetChecked(string item, bool value) { } }
     public enum PlayModeStateChange { EnteredEditMode, ExitingEditMode, EnteredPlayMode, ExitingPlayMode }
@@ -806,10 +806,12 @@ namespace UnityEditor
         public static string[] FindAssets(string f) => FindAssets(f, null);
         public static int FindCalls;   // the searches by name a path search makes — what it costs
         public static int TypeFindCalls;   // the searches by type ("t:…")
+        public static int AllCalls;   // the searches with no term: every asset under the folders
         public static string[] FindAssets(string f, string[] folders)
         {
             if (!string.IsNullOrEmpty(f) && !f.StartsWith("t:", StringComparison.Ordinal)) FindCalls++;
             if (f != null && f.StartsWith("t:", StringComparison.Ordinal)) TypeFindCalls++;
+            if (string.IsNullOrEmpty(f)) AllCalls++;
             var hits = new List<string>();
             bool byType = f != null && f.StartsWith("t:");
             var term = byType ? f.Substring(2) : f;
@@ -1066,8 +1068,37 @@ namespace UnityEditor.SceneManagement
 namespace UnityEditor.Build.Reporting
 {
     public enum BuildResult { Unknown, Succeeded, Failed, Cancelled }
-    public struct BuildSummary { public BuildResult result; }
+    public struct BuildSummary { public BuildResult result; public string outputPath; }
     public class BuildReport { public BuildSummary summary; }
+}
+
+namespace UnityEditor
+{
+    public struct BuildPlayerOptions { public string[] scenes; public string locationPathName; public BuildTarget target; }
+}
+
+// ───────────── player build callbacks (real surface: UnityEditor.CoreModule.xml 6000.6 · the constructor is internal — measured) ─────────────
+namespace UnityEditor.Build
+{
+    public interface IOrderedCallback { int callbackOrder { get; } }
+    public interface IPreprocessBuildWithReport : IOrderedCallback { void OnPreprocessBuild(UnityEditor.Build.Reporting.BuildReport report); }
+    public class BuildFailedException : Exception { public BuildFailedException(string message) : base(message) { } }
+    public abstract class BuildPlayerProcessor : IOrderedCallback
+    {
+        public virtual int callbackOrder => 0;
+        public abstract void PrepareForBuild(BuildPlayerContext buildPlayerContext);
+    }
+    public class BuildPlayerContext
+    {
+        internal BuildPlayerContext(UnityEditor.BuildPlayerOptions options) { BuildPlayerOptions = options; }
+        public UnityEditor.BuildPlayerOptions BuildPlayerOptions { get; }
+        internal readonly List<(string Source, string InStreamingAssets)> StreamingAssets = new();   // the engine keeps them in an internal list too (measured)
+        public void AddAdditionalPathToStreamingAssets(string directoryOrFile, string pathInStreamingAssets = null)
+        {
+            if (!System.IO.Directory.Exists(directoryOrFile) && !System.IO.File.Exists(directoryOrFile)) throw new System.IO.FileNotFoundException("No such file or directory.");   // measured
+            StreamingAssets.Add((directoryOrFile, pathInStreamingAssets));
+        }
+    }
 }
 
 // ───────────── archive packing and mounting (real surface confirmed against the 6000.6 XML docs / decompiled assemblies) ─────────────
@@ -1250,6 +1281,18 @@ namespace UnityEngine.Networking
         public UnityWebRequest webRequest { get; internal set; }
         internal void Done() => Complete();
     }
+    /// <summary>
+    /// Measured: called once for every https hop of a request — the engine opens a new connection for every
+    /// request — on a worker thread (here on the caller's); a throw refuses; http:// and file:// never call it; disposed with its request unless
+    /// disposeCertificateHandlerOnDispose is false, and a disposed handler leaves the check to the system.
+    /// </summary>
+    public class CertificateHandler : IDisposable
+    {
+        protected virtual bool ValidateCertificate(byte[] certificateData) => false;
+        internal bool Validate(byte[] certificateData) => ValidateCertificate(certificateData);   // the engine's ValidateCertificateNative
+        public bool Disposed { get; private set; }   // stub only
+        public void Dispose() => Disposed = true;
+    }
     public class UnityWebRequest : IDisposable
     {
         public enum Result { InProgress, Success, ConnectionError, ProtocolError, DataProcessingError }
@@ -1258,7 +1301,9 @@ namespace UnityEngine.Networking
         public static UnityWebRequest Get(string url) => new UnityWebRequest(url, kHttpVerbGET, new DownloadHandlerBuffer(), null);
         public string url; public string method; public DownloadHandler downloadHandler;
         public int redirectLimit = 32; public int timeout;
-        public Result result { get; internal set; }
+        public CertificateHandler certificateHandler; public bool disposeCertificateHandlerOnDispose = true;
+        public Result result { get => Disposed ? throw new NullReferenceException("the request was disposed") : m_Result; internal set => m_Result = value; }   // measured: the engine throws reading it after Dispose
+        Result m_Result;
         public string error { get; internal set; }
         public long responseCode { get; internal set; }
         public ulong downloadedBytes { get; internal set; }
@@ -1272,7 +1317,7 @@ namespace UnityEngine.Networking
         public string GetResponseHeader(string name) => ResponseHeaders.TryGetValue(name, out var v) ? v : null;
         public UnityWebRequestAsyncOperation SendWebRequest() => FakeWeb.Start(this);
         public void Abort() => FakeWeb.Abort(this);
-        public void Dispose() { if (Disposed) return; Disposed = true; FakeWeb.Forget(this); downloadHandler?.Dispose(); }
+        public void Dispose() { if (Disposed) return; Disposed = true; FakeWeb.Forget(this); downloadHandler?.Dispose(); if (disposeCertificateHandlerOnDispose) certificateHandler?.Dispose(); }
     }
 }
 
@@ -1285,7 +1330,7 @@ namespace Unity.Loading
     /// ignores Range (measured). Behaviours follow the engine as measured: a dropped connection is ConnectionError "Unknown Error" with
     /// the status code already set and the received bytes kept; a Range the server ignores answers 200 with the whole body. No request is done
     /// inside SendWebRequest, Abort or Dispose (measured): an error, an abort and a dispose end in the next frame — the stub's
-    /// one choice of when; the engine takes one frame to a few hundred — and an abort wins over an error still to come.
+    /// one choice of when, an abort's longer with AbortFrames; the engine takes one frame to a few hundred — and an abort wins over an error still to come.
     /// </summary>
     public static class FakeWeb
     {
@@ -1303,20 +1348,27 @@ namespace Unity.Loading
             public int CorruptTimes;        // the next N responses flip one byte of the body
             public int BytesPerFrame;       // 0 = FakeWeb.BytesPerFrame
             public string CacheControl;
+            public byte[] Certificate;      // the leaf an https request is shown — null: FakeWeb.DefaultCertificate
+            public bool SystemTrusts = true;   // what the system's check says when no handler decides
+            public string RedirectTo;       // answer 302 to this URL (measured: the engine follows it, to http too)
         }
         public static readonly Dictionary<string, File> Files = new(StringComparer.Ordinal);
         public static readonly List<string> Log = new();
         public static int BytesPerFrame = 1 << 20;
+        public static int AbortFrames = 1;   // frames an abort takes to end — measured: one to a few hundred
         public static double SecondsPerFrame = 0.016, ClockOffset;
         public static int InFlight, MaxInFlight, BackgroundHops;   // InFlight: the requests a caller still waits on — an aborted or disposed one leaves at once, as ContentRemote counts its own (stub only: the engine holds the connection to the end)
         public static Action OnStep;   // test hook: runs after every frame of the transfers
         public static long SentBytes;   // test helper: every body byte delivered — what a download really received
         public static bool CodeWithFirstByte;   // the response code stays 0 until the first body byte arrives, as the engine's does before the headers
-        public static int Steps, StepLimit = 200000;   // a watchdog: the harness is synchronous, so a loop that never ends would hang it
-        sealed class Transfer { public long Code; public UnityWebRequest Request; public byte[] Body; public int Sent; public int CutAfter = -1; public int StallAfter = -1; public int StallLeft; public int Rate; public (UnityWebRequest.Result Result, long Code, string Error)? End; public bool Aborted; }
+        public static int Steps, StepLimit = 200000;
+        public static byte[] DefaultCertificate;
+        public static int HandlerCalls, HandlerExceptions;   // test helpers: certificate handlers called, and those that threw (the engine logs it and refuses)
+        public static readonly List<(string Url, CertificateHandler Handler)> Sent = new();   // test helper: every request as sent, with its certificate handler   // a watchdog: the harness is synchronous, so a loop that never ends would hang it
+        sealed class Transfer { public long Code; public UnityWebRequest Request; public byte[] Body; public int Sent; public int CutAfter = -1; public int StallAfter = -1; public int StallLeft; public int Rate; public (UnityWebRequest.Result Result, long Code, string Error)? End; public bool Aborted; public List<string> Hops; public int Wait; }
         static readonly List<Transfer> s_Active = new();
 
-        public static void Reset() { Files.Clear(); Log.Clear(); s_Active.Clear(); BytesPerFrame = 1 << 20; SecondsPerFrame = 0.016; ClockOffset = 0; InFlight = MaxInFlight = BackgroundHops = 0; OnStep = null; Steps = 0; SentBytes = 0; CodeWithFirstByte = false; }
+        public static void Reset() { Files.Clear(); Log.Clear(); s_Active.Clear(); BytesPerFrame = 1 << 20; SecondsPerFrame = 0.016; ClockOffset = 0; InFlight = MaxInFlight = BackgroundHops = 0; OnStep = null; Steps = 0; SentBytes = 0; CodeWithFirstByte = false; DefaultCertificate = null; HandlerCalls = HandlerExceptions = 0; Sent.Clear(); AbortFrames = 1; }
         public static File Serve(string url, byte[] data) { var f = new File { Data = data }; Files[url] = f; return f; }
         public static int Count(string url) { int n = 0; foreach (var l in Log) if (l.StartsWith("GET " + url + " ", StringComparison.Ordinal)) ++n; return n; }
         public static int CountContaining(string part) { int n = 0; foreach (var l in Log) if (l.Contains(part)) ++n; return n; }
@@ -1327,6 +1379,7 @@ namespace Unity.Loading
             r.Op = op;
             string range = r.GetRequestHeader("Range");
             Log.Add($"GET {r.url} range={range ?? "-"} cc={r.GetRequestHeader("Cache-Control") ?? "-"}");
+            Sent.Add((r.url, r.certificateHandler));
             ++InFlight; if (InFlight > MaxInFlight) MaxInFlight = InFlight;
             var t = new Transfer { Request = r };
             s_Active.Add(t);
@@ -1338,6 +1391,17 @@ namespace Unity.Loading
                 return op;
             }
             if (!Files.TryGetValue(r.url, out var f)) { EndNextFrame(t, UnityWebRequest.Result.ProtocolError, 404, "HTTP/1.1 404 Not Found"); return op; }
+            string first = r.url;
+            for (int hops = 0; ; ++hops)   // measured: every https hop is checked before any byte; the request's url ends as the last address
+            {
+                if (r.url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && !Trusted(r, f)) { EndNextFrame(t, UnityWebRequest.Result.ConnectionError, 0, "SSL CA certificate error"); if (t.Hops != null) r.url = first; return op; }
+                if (f.RedirectTo == null) break;
+                if (hops >= r.redirectLimit) { EndNextFrame(t, UnityWebRequest.Result.ConnectionError, 302, "Redirect limit exceeded"); if (t.Hops != null) r.url = first; return op; }
+                r.url = f.RedirectTo;
+                (t.Hops ??= new List<string>()).Add(r.url);
+                if (!Files.TryGetValue(r.url, out f)) { EndNextFrame(t, UnityWebRequest.Result.ProtocolError, 404, "HTTP/1.1 404 Not Found"); r.url = first; return op; }
+            }
+            if (t.Hops != null) r.url = first;   // measured: the url turns to each hop as the engine follows it, a frame or more apart, before the body
             if (f.FailTimes > 0) { --f.FailTimes; EndNextFrame(t, UnityWebRequest.Result.ConnectionError, 0, f.FailError); return op; }
             if (f.Status != 0) { EndNextFrame(t, UnityWebRequest.Result.ProtocolError, f.Status, $"HTTP/1.1 {f.Status} Error"); return op; }
             var body = f.Data;
@@ -1362,6 +1426,15 @@ namespace Unity.Loading
             return op;
         }
 
+        static bool Trusted(UnityWebRequest r, File f)
+        {
+            var h = r.certificateHandler;
+            if (h == null || h.Disposed) return f.SystemTrusts;
+            ++HandlerCalls;
+            try { return h.Validate(f.Certificate ?? DefaultCertificate); }
+            catch (Exception) { ++HandlerExceptions; return false; }
+        }
+
         /// <summary>One frame of every transfer in flight.</summary>
         public static void Step()
         {
@@ -1370,7 +1443,8 @@ namespace Unity.Loading
             {
                 var r = t.Request;
                 if (r.isDone) continue;
-                if (t.End is { } end) { Finish(t, end.Result, end.Code, end.Error); continue; }
+                if (!t.Aborted && t.Hops is { Count: > 0 }) { r.url = t.Hops[0]; t.Hops.RemoveAt(0); continue; }
+                if (t.End is { } end) { if (t.Wait > 0) { --t.Wait; continue; } Finish(t, end.Result, end.Code, end.Error); continue; }
                 if (t.Body == null) continue;
                 if (t.StallAfter >= 0 && t.Sent >= t.StallAfter && t.StallLeft > 0) { --t.StallLeft; continue; }
                 int n = Math.Min(t.Rate, t.Body.Length - t.Sent);
@@ -1412,6 +1486,7 @@ namespace Unity.Loading
                     t.Aborted = true; --InFlight;
                     r.downloadHandler?.End(failed: true);
                     EndNextFrame(t, UnityWebRequest.Result.ConnectionError, r.responseCode, "Request aborted");
+                    t.Wait = AbortFrames - 1;
                     return;
                 }
         }

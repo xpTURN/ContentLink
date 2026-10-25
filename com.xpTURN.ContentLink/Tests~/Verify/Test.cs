@@ -11155,6 +11155,8 @@ static class Test
             Init(typeof(ContentService), "ResetStatics");
             Check(keys20_59 != null && before20_59 > 0 && keys20_59.Count == 0, $"C20 the reset at every Play entry drops the forms the redirect remembered ({before20_59} → {keys20_59?.Count})");
             Project59();
+            try { System.IO.Directory.Delete(tmp59, true); } catch (System.IO.IOException) { }
+            Check(!System.IO.Directory.Exists(tmp59), $"C6 (IMP021 Plan-C · F-11) the section leaves no temporary folder ({tmp59})");
         }
         Console.WriteLine("60) IMP018 7-13 — an asset another directory carries under its own name: registered later, that directory serves it, so it may not go while the asset is held (N-9)");
         {
@@ -11800,8 +11802,840 @@ static class Test
         bool canary = FakeEngine.AsyncVoidExceptions.Count == canaryAt + 1 && FakeEngine.AsyncVoidExceptions[canaryAt].Message == "canary";
         if (canary) FakeEngine.AsyncVoidExceptions.RemoveAt(canaryAt);
         Check(canary, "the recording context records an exception that escapes an async void — a canary: the judgment below would pass with no context at all");
+        Console.WriteLine("63) IMP019 delivery — profile names unique ignoring case · another profile's index is not this profile's cache · delivery modes · the player build's plan · the built-in folder · content two builds share");
+        {
+            UnityEditor.ScriptableSingleton<ContentBuildSettings>.ResetForTests();
+            ContentDirectoryBuilder.ClearOverrides();
+            FakeEngine.ClearProject(); FakeEngine.Folders.Add("Assets/C63"); FakeEngine.Folders.Add("Assets/Cat63");
+            ContentLinkEditorUtility.Invalidate();
+            var s63 = ContentBuildSettings.instance;
+            var tmp63 = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "clink-63-" + Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(tmp63);
+            int n63 = 0;
+            ContentBuildSettings.Profile Named63(string name, string root = "Assets/C63")
+            {
+                var p = s63.Add("Tmp63n" + (++n63));   // made under a free name, then renamed: Add itself refuses names that differ only in case
+                p.Name = name; p.SourceRoot = root; p.OutputPath = System.IO.Path.Combine(tmp63, "out" + n63);
+                p.Catalogs = new[] { new ContentBuildSettings.CatalogEntry { CreateAt = $"Assets/Cat63/c{n63}.asset" } };
+                return p;
+            }
+            bool Has63(System.Collections.Generic.List<string> errors, string part) => errors.Exists(e => e.Contains(part));
+            void Drop63(params ContentBuildSettings.Profile[] ps) { foreach (var p in ps) s63.Remove(p.Name); }
+
+            // ── T1 (W0 · D13): names that differ only in case or Unicode form are one folder ──
+            {
+                var a = Named63("Main63"); var b = Named63("main63"); var ko = Named63("Main63.ko");
+                var ea = s63.Validate(a); var eb = s63.Validate(b); var eko = s63.Validate(ko);
+                var comp = "가나63"; var h1 = Named63(comp); var h2 = Named63(comp.Normalize(System.Text.NormalizationForm.FormD));
+                h1.Archive = h2.Archive = ContentBuildSettings.ArchiveMode.None;   // a packed profile's name is ASCII only: that check comes first
+                var eh = s63.Validate(h1);
+                var x1 = Named63("Twice63"); var x2 = Named63("Twice63"); var ex = s63.Validate(x1);
+                Check(Has63(ea, "differs from profile 'main63' only in case") && Has63(eb, "differs from profile 'Main63' only in case") && !Has63(eko, "only in case")
+                      && Has63(eh, "only in case") && Has63(ex, "is used 2 times") && !Has63(ex, "only in case"),
+                      $"T1 (W0) a profile whose name differs from another only in case or Unicode form is refused — the cache folder and the folder in the player are one folder on most file systems · Main63.ko passes · the same name twice keeps its message (actual: Main63 {Has63(ea, "only in case")} · main63 {Has63(eb, "only in case")} · .ko {Has63(eko, "only in case")} · Hangul {Has63(eh, "only in case")} · twice {Has63(ex, "is used 2 times")}/{!Has63(ex, "only in case")})");
+                Drop63(a, b, ko, h1, h2, x1, x2);
+            }
+
+            // ── T1b (W0): the places that make a name refuse one that differs only in case ──
+            {
+                var a = Named63("Base63"); var solo = Named63("Solo63"); var other = Named63("Other63");
+                ContentBuildSettings.Profile added = null; string addMsg = null, renameMsg = null, selfMsg = null, threw = null;
+                try   // a window that does not check first gets null from Add and would throw: the check says so instead of ending the run
+                {
+                    added = s63.Add("BASE63");
+                    var model = new ContentBuildWindowModel();
+                    addMsg = model.AddProfile("base63");
+                    model.Select("Other63"); renameMsg = model.Rename("BASE63");
+                    model.Select("Solo63"); selfMsg = model.Rename("SOLO63");
+                }
+                catch (Exception e) { threw = e.GetType().Name + ": " + e.Message; }
+                Check(threw == null && added == null && addMsg != null && addMsg.Contains("exists already") && renameMsg != null && renameMsg.Contains("exists already") && selfMsg == null && s63.Find("SOLO63") != null,
+                      $"T1b (W0) Add · the window's Add profile · Rename refuse a name that differs from another profile's only in case, before anything is made · a profile renamed to its own name in another case is allowed (actual: Add {(added == null ? "refused" : "made")} · window add \"{addMsg}\" · rename \"{renameMsg}\" · self \"{selfMsg}\"{(threw != null ? " · threw " + threw : "")})");
+                if (added != null) s63.Remove(added.Name);
+                foreach (var n in new[] { "base63", "BASE63", "Base63", "Other63", "SOLO63", "Solo63" }) s63.Remove(n);
+            }
+
+            // ── T25 (D15 ⓒ): another profile's index in this profile's cache folder is not this profile's cache ──
+            {
+                Init(typeof(ContentService), "ResetStatics");
+                FakeEngine.Mounts.Clear(); FakeEngine.Namespaces.Clear(); FakeEngine.Registered.Clear(); FakeEngine.MountFrames = 0;
+                FakeWeb.Reset(); ContentRemote.ProfileFallback = null;
+                ContentArchives.EditorTarget = () => "StandaloneOSX"; Application.platform = RuntimePlatform.OSXEditor; Application.unityVersion = "6000.6.0f1";
+                var cache = System.IO.Path.Combine(tmp63, "cache");
+                var opt = new ContentRemoteOptions { CacheRoot = cache };
+                var utf = new System.Text.UTF8Encoding(false);
+                (byte[] json, string hash, System.Collections.Generic.Dictionary<string, byte[]> files) Pack(string profile, int seed)
+                {
+                    var r = new System.Random(seed); var files = new System.Collections.Generic.Dictionary<string, byte[]>();
+                    var archives = new ContentArchives.Archive[2];
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        var b = new byte[2000 + i]; r.NextBytes(b); var name = $"{profile}.a{i}-{seed:x4}{i}.archive"; files[name] = b;
+                        archives[i] = new ContentArchives.Archive { File = name, Bytes = b.Length, InputBytes = b.Length, Crc = "00000000", Md5 = Md5Of(b), Files = new[] { $"f{seed}{i}.cf" } };
+                    }
+                    var index = new ContentArchives.Index { Profile = profile, Target = "StandaloneOSX", UnityVersion = "6000.6.0f1", TypeTrees = true, CatalogLayout = ContentCatalog.Layout, ContentVersion = "1", Compression = "LZ4", MaxArchiveMB = 20, Archives = archives };
+                    var json = utf.GetBytes(JsonUtility.ToJson(index, true));
+                    return (json, Md5Of(json), files);
+                }
+                var mine = Pack("Pk63", 1); var theirs = Pack("pk63", 2);
+                var folder = ContentRemote.CacheDirectoryOf("Pk63", opt);   // on a file system that ignores case 'pk63' writes this very folder: put its committed build there
+                System.IO.Directory.CreateDirectory(folder);
+                System.IO.File.WriteAllBytes(System.IO.Path.Combine(folder, ContentArchives.IndexFile), theirs.json);
+                foreach (var kv in theirs.files) System.IO.File.WriteAllBytes(System.IO.Path.Combine(folder, kv.Key), kv.Value);
+                Debug.Verbose = false;
+                var off = ContentRemote.CheckAsync("Pk63", "https://cdn.test/unreachable", opt).GetAwaiter().GetResult();
+                Debug.Verbose = true;
+                Check(off.Source == ContentRemoteSource.None && off.Error != null && off.Error.Contains("holds profile 'pk63'"),
+                      $"T25a (D15 ⓒ) offline, a complete cache that holds another profile's build is not this profile's cache: no source and the reason, instead of registering the other profile's content (actual: {off.Source} · \"{off.Error}\")");
+                const string U = "https://cdn.test/osx/Pk63";
+                FakeWeb.Serve(U + "/archives.hash", System.Text.Encoding.ASCII.GetBytes(mine.hash + "\n")); FakeWeb.Serve(U + "/archives.json", mine.json);
+                foreach (var kv in mine.files) FakeWeb.Serve(U + "/" + kv.Key, kv.Value);
+                Debug.Verbose = false;
+                var on = ContentRemote.CheckAsync("Pk63", U, opt).GetAwaiter().GetResult();
+                bool got = on.DownloadAsync().GetAwaiter().GetResult();
+                var cleaned = on.CleanCache();
+                Debug.Verbose = true;
+                var now = ContentArchives.ReadIndex(folder);
+                bool theirsGone = true; foreach (var kv in theirs.files) theirsGone &= !System.IO.File.Exists(System.IO.Path.Combine(folder, kv.Key));
+                Check(on.Source == ContentRemoteSource.Remote && got && now != null && now.Profile == "Pk63" && cleaned.Files == 2 && theirsGone,
+                      $"T25b (D15 ⓒ · control) online, the download goes on as before: this profile's index is committed and CleanCache removes the other profile's archives — a profile renamed in case only moves over (actual: {on.Source} · downloaded {got} · index {now?.Profile} · cleaned {cleaned.Files} · theirs gone {theirsGone})");
+            }
+            // ── T2 · T4 · T5 · T6 (W1): the delivery rules ──
+            {
+                var fresh = new ContentBuildSettings.Profile();
+                var bad = Named63("Bad63"); bad.Delivery = (ContentBuildSettings.DeliveryMode)7;
+                Check(fresh.Delivery == ContentBuildSettings.DeliveryMode.Manual && Has63(s63.Validate(bad), "delivery 7 is not a DeliveryMode"),
+                      $"T2 (D1 · D2) a profile starts Manual · an undefined delivery is refused (actual: {fresh.Delivery} · {Has63(s63.Validate(bad), "is not a DeliveryMode")})");
+                Drop63(bad);
+
+                bool Needs(ContentBuildSettings.DeliveryMode d, ContentBuildSettings.ArchiveMode a) { var p = Named63("V1x63"); p.Delivery = d; p.Archive = a; bool r = Has63(s63.Validate(p), "needs the Packed archive"); Drop63(p); return r; }
+                bool v1 = Needs(ContentBuildSettings.DeliveryMode.Remote, ContentBuildSettings.ArchiveMode.None) && Needs(ContentBuildSettings.DeliveryMode.Remote, ContentBuildSettings.ArchiveMode.Engine)
+                          && Needs(ContentBuildSettings.DeliveryMode.BuiltInAndRemote, ContentBuildSettings.ArchiveMode.None) && !Needs(ContentBuildSettings.DeliveryMode.Remote, ContentBuildSettings.ArchiveMode.Packed)
+                          && !Needs(ContentBuildSettings.DeliveryMode.BuiltIn, ContentBuildSettings.ArchiveMode.None) && !Needs(ContentBuildSettings.DeliveryMode.BuiltIn, ContentBuildSettings.ArchiveMode.Engine);
+                Check(v1, $"T4 (V1) Remote and BuiltInAndRemote need Packed; BuiltIn takes any archive mode ({v1})");
+
+                bool Inside(ContentBuildSettings.DeliveryMode d, string output) { var p = Named63("V2x63"); p.Delivery = d; p.Archive = ContentBuildSettings.ArchiveMode.Packed; p.OutputPath = output; bool r = Has63(s63.Validate(p), "is inside Assets/ but delivery"); Drop63(p); return r; }
+                var abs = System.IO.Path.Combine(Application.dataPath, "Built63");
+                bool v2 = Inside(ContentBuildSettings.DeliveryMode.BuiltIn, "Assets/StreamingAssets/X63") && Inside(ContentBuildSettings.DeliveryMode.Remote, "Assets/Build/X63") && Inside(ContentBuildSettings.DeliveryMode.BuiltInAndRemote, abs)
+                          && !Inside(ContentBuildSettings.DeliveryMode.Remote, "Build/Content/X63") && !Inside(ContentBuildSettings.DeliveryMode.Manual, "Assets/StreamingAssets/X63");
+                Check(v2, $"T5 (V2 · D5) a delivered profile's output must lie outside Assets/ — StreamingAssets, elsewhere under Assets/, an absolute path into Assets/ — and a Manual profile keeps its output where it is ({v2})");
+
+                var b6 = Named63("B63"); b6.Delivery = ContentBuildSettings.DeliveryMode.BuiltIn; b6.Archive = ContentBuildSettings.ArchiveMode.Packed;
+                bool clean6 = !Has63(s63.Validate(b6), "the player build ships this profile's build");
+                FakeEngine.Folders.Add("Assets/StreamingAssets"); FakeEngine.Folders.Add("Assets/StreamingAssets/ContentLink"); FakeEngine.Folders.Add("Assets/StreamingAssets/ContentLink/b63");
+                bool folder6 = Has63(s63.Validate(b6), "exists in the project");
+                FakeEngine.Folders.Remove("Assets/StreamingAssets/ContentLink/b63");
+                var m6 = Named63("M63"); m6.OutputPath = "Assets/StreamingAssets/ContentLink/B63";
+                bool manual6 = Has63(s63.Validate(b6), "is the output of profile 'M63'");
+                Check(clean6 && folder6 && manual6, $"T6 (V3) a built-in profile's place in the player must not be a project folder — one made by hand (in another case too) or a Manual profile's output (actual: clean {clean6} · folder {folder6} · manual output {manual6})");
+                Drop63(b6, m6);
+            }
+
+            // ── T7 (W1): the window's delivery box and the output's size ──
+            {
+                var p = Named63("Win63"); p.Delivery = ContentBuildSettings.DeliveryMode.BuiltInAndRemote; p.Archive = ContentBuildSettings.ArchiveMode.Packed;
+                var model = new ContentBuildWindowModel();
+                string before = model.DeliveryStatus(p);
+                System.IO.Directory.CreateDirectory(p.OutputPath);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(p.OutputPath, "BuildManifestHash.txt"), "x");
+                System.IO.File.WriteAllBytes(System.IO.Path.Combine(p.OutputPath, "a.archive"), new byte[3 * 1024 * 1024]);
+                string cached = model.DeliveryStatus(p);
+                model.Focused();
+                string after = model.DeliveryStatus(p);
+                p.Delivery = ContentBuildSettings.DeliveryMode.Manual; string manual = model.DeliveryStatus(p);
+                p.Delivery = ContentBuildSettings.DeliveryMode.Remote; string remote = model.DeliveryStatus(p);
+                Check(before.Contains("StreamingAssets/ContentLink/Win63") && before.Contains("no build yet") && cached == before && after.Contains("3.0 MB") && manual.StartsWith("Manual") && remote.Contains("does not carry it"),
+                      $"T7 (W1) the box says where the build goes, and its size counted again on focus (a build from the command line does not bump the settings) (actual: \"{before}\" · cached {cached == before} · \"{after}\" · \"{manual}\" · \"{remote}\")");
+                Drop63(p);
+            }
+
+            // ── IMP021 Plan-C (C1 · C2 · C4 · C5): the window's box after a build · a Manual profile's box · one rule for "no build" · one folder name ──
+            {
+                FakeEngine.AddProjectAsset("Assets/W63/w63.png", new Texture2D { name = "w63" }); FakeEngine.Folders.Add("Assets/W63");
+                var wc = Named63("Wc63", "Assets/W63"); wc.Delivery = ContentBuildSettings.DeliveryMode.BuiltIn;
+                var model = new ContentBuildWindowModel(); model.Select("Wc63");
+                Debug.Verbose = false;
+                model.Build(showProgress: false);   // the first build sets the catalog's reference: the settings' revision moves and the box counts again anyway
+                System.IO.Directory.Delete(wc.OutputPath, true); model.Focused();
+                string gone = model.DeliveryStatus(wc);
+                model.Build(showProgress: false);
+                string built = model.DeliveryStatus(wc);
+                System.IO.Directory.Delete(wc.OutputPath, true); model.Focused();
+                string goneAll = model.DeliveryStatus(wc);
+                var field = typeof(ContentBuildSettings).GetField("m_Profiles", BindingFlags.Instance | BindingFlags.NonPublic);
+                var saved = field.GetValue(s63); field.SetValue(s63, new[] { wc });   // Build all builds every profile: only this one
+                try { model.BuildAll(showProgress: false); } finally { field.SetValue(s63, saved); }
+                string builtAll = model.DeliveryStatus(wc);
+                Debug.Verbose = true;
+                Check(gone.Contains("no build yet") && built.Contains("last build") && goneAll.Contains("no build yet") && builtAll.Contains("last build"),
+                      $"C1 (F-6) a build from the window — Build and Build all — counts the output again: the box says that build, not what it saw before (actual: \"{gone}\" · \"{built}\" · \"{goneAll}\" · \"{builtAll}\")");
+
+                var wm = Named63("Wm63"); wm.Delivery = ContentBuildSettings.DeliveryMode.Manual;
+                var sub = System.IO.Path.Combine(wm.OutputPath, "locked");
+                System.IO.Directory.CreateDirectory(sub);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(wm.OutputPath, ContentBuildManifest.HashFile), "x");
+                System.IO.File.SetUnixFileMode(sub, System.IO.UnixFileMode.None);
+                bool locked = false; try { System.IO.Directory.GetFiles(wm.OutputPath, "*", System.IO.SearchOption.AllDirectories); } catch (UnauthorizedAccessException) { locked = true; }
+                string manualBox; try { manualBox = new ContentBuildWindowModel().DeliveryStatus(wm); } catch (Exception e) { manualBox = e.GetType().Name; }
+                System.IO.File.SetUnixFileMode(sub, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite | System.IO.UnixFileMode.UserExecute);
+                Check(!locked || manualBox.StartsWith("Manual"),
+                      $"C2 (F-9) a Manual profile's box does not count the output — a folder under it that cannot be read does not reach the window {(locked ? "" : "(SKIPPED: the folder stays readable — running as root?)")} (actual: \"{manualBox}\")");
+
+                var wr = Named63("Wr63"); wr.Delivery = ContentBuildSettings.DeliveryMode.Remote;
+                System.IO.Directory.CreateDirectory(wr.OutputPath);   // a folder, and no build in it
+                string summary = ContentPlayerBuild.Plan(new[] { wr }, UnityEditor.BuildTarget.StandaloneOSX).Summary;
+                string remoteBox = new ContentBuildWindowModel().DeliveryStatus(wr);
+                Check(summary != null && summary.Contains("remote — Wr63 (no build)") && remoteBox.Contains("no build yet"),
+                      $"C4 (F-10) a folder with no build in it is \"no build\" to the player build's summary as to the window — the hash file decides (actual: \"{summary}\" · \"{remoteBox}\")");
+
+                Check(ContentBuildSettings.PlayerFolder == ContentRemote.BuiltInFolder,
+                      $"C5 (F-10) the player build ships a built-in profile where the runtime looks for it ({ContentBuildSettings.PlayerFolder} · {ContentRemote.BuiltInFolder})");
+                Drop63(wc, wm, wr);
+            }
+
+            // ── T8 · T9 (W3): the built-in folder ──
+            {
+                var keep = ContentRemote.BuiltInFallback; ContentRemote.BuiltInFallback = null;
+                string sa = ContentRemote.BuiltInDirectoryOf("Base63");
+                ContentRemote.BuiltInFallback = n => n == "Base63" ? "Build/Base63" : null;
+                string fb = ContentRemote.BuiltInDirectoryOf("Base63"), none = ContentRemote.BuiltInDirectoryOf("Other63");
+                bool threw = false; try { ContentRemote.BuiltInDirectoryOf("a/b"); } catch (ArgumentException) { threw = true; }
+                Check(sa == System.IO.Path.Combine(Application.streamingAssetsPath, "ContentLink", "Base63") && fb == "Build/Base63" && none == System.IO.Path.Combine(Application.streamingAssetsPath, "ContentLink", "Other63") && threw,
+                      $"T8 (D9) BuiltInDirectoryOf = StreamingAssets/ContentLink/<profile> · the seam's folder when it answers · a name that is no file name is refused (actual: {sa} · {fb} · {none} · {threw})");
+                ContentRemote.BuiltInFallback = keep;
+                Init(typeof(ContentLinkSimulation), "Install");
+                var bi = Named63("Bi63"); bi.Delivery = ContentBuildSettings.DeliveryMode.BuiltIn;
+                var br = Named63("Br63"); br.Delivery = ContentBuildSettings.DeliveryMode.BuiltInAndRemote;
+                var re = Named63("Re63"); re.Delivery = ContentBuildSettings.DeliveryMode.Remote;
+                var ma = Named63("Ma63");
+                bool playing = UnityEditor.EditorApplication.isPlaying; UnityEditor.EditorApplication.isPlaying = false;
+                bool ok9 = ContentRemote.BuiltInDirectoryOf("Bi63") == bi.OutputPath && ContentRemote.BuiltInDirectoryOf("Br63") == br.OutputPath
+                           && ContentRemote.BuiltInDirectoryOf("Re63").EndsWith("ContentLink" + System.IO.Path.DirectorySeparatorChar + "Re63") && ContentRemote.BuiltInDirectoryOf("Ma63").EndsWith("Ma63") && !ContentRemote.BuiltInDirectoryOf("Ma63").StartsWith(tmp63)
+                           && ContentRemote.BuiltInDirectoryOf("Nobody63").StartsWith(Application.streamingAssetsPath);
+                UnityEditor.EditorApplication.isPlaying = playing;
+                Check(ok9, $"T9 (2-5) in the editor a profile the player build ships is found in its output folder — in Edit Mode too · Remote, Manual and unknown profiles get the player's place, which the editor does not have ({ok9})");
+                Drop63(bi, br, re, ma);
+            }
+
+            // ── T12 · T13 · T15 · CheckCompatible (W2): the player build's plan, the stamp, the target table ──
+            {
+                FakeEngine.Folders.Remove("Assets/StreamingAssets/ContentLink"); FakeEngine.Folders.Remove("Assets/StreamingAssets");
+                var src = new Texture2D { name = "t63" }; FakeEngine.AddProjectAsset("Assets/C63/t63.png", src);
+                ContentBuildSettings.Profile Delivered(string name, ContentBuildSettings.DeliveryMode d, ContentBuildSettings.ArchiveMode a)
+                { var p = Named63(name); p.Delivery = d; p.Archive = a; p.Compression = a == ContentBuildSettings.ArchiveMode.None ? ContentBuildSettings.CompressionKind.Uncompressed : ContentBuildSettings.CompressionKind.LZ4; return p; }
+                var pb = Delivered("Pb63", ContentBuildSettings.DeliveryMode.BuiltIn, ContentBuildSettings.ArchiveMode.Packed);
+                var nb = Delivered("Nb63", ContentBuildSettings.DeliveryMode.BuiltIn, ContentBuildSettings.ArchiveMode.None);
+                var br = Delivered("Br63", ContentBuildSettings.DeliveryMode.BuiltInAndRemote, ContentBuildSettings.ArchiveMode.Packed);
+                var rr = Delivered("Rr63", ContentBuildSettings.DeliveryMode.Remote, ContentBuildSettings.ArchiveMode.Packed);
+                var mm = Delivered("Mm63", ContentBuildSettings.DeliveryMode.Manual, ContentBuildSettings.ArchiveMode.None);
+                Debug.Verbose = false;
+                var built = new System.Collections.Generic.List<ContentBuildResult>();
+                foreach (var p in new[] { pb, nb, br, rr, mm }) built.Add(ContentBuildRunner.Build(p, showProgress: false));
+                Debug.Verbose = true;
+                var stamp = ContentBuildStamp.Read(nb.OutputPath);
+                bool stamped = stamp != null && stamp.Profile == "Nb63" && stamp.Target == "StandaloneOSX" && stamp.UnityVersion == Application.unityVersion && stamp.TypeTrees && stamp.CatalogLayout == ContentCatalog.Layout && !string.IsNullOrEmpty(stamp.BuiltAt)
+                               && ContentBuildStamp.Read(pb.OutputPath) != null && ContentBuildStamp.Read(rr.OutputPath) != null && ContentBuildStamp.Read(mm.OutputPath) == null
+                               && Array.IndexOf(built[1].Files, ContentBuildStamp.FileName) >= 0 && Array.IndexOf(built[4].Files, ContentBuildStamp.FileName) < 0;
+                Check(built.TrueForAll(r => r.Succeeded) && stamped,
+                      $"T15 (D7) a build whose delivery is not Manual writes ContentLinkBuild.json — the index's compatibility fields and the time — and lists it · a Manual build writes nothing new (actual: built {built.TrueForAll(r => r.Succeeded)} · {stamped} · {string.Join(" | ", built.ConvertAll(r => string.Join(";", r.Errors)))})");
+
+                var plan = ContentPlayerBuild.Plan(s63.Profiles, UnityEditor.BuildTarget.StandaloneOSX);
+                var places = plan.Entries.ConvertAll(e => e.Profile.Name + ">" + e.InStreamingAssets);
+                bool planned = string.Join(",", places) == "Pb63>ContentLink/Pb63,Nb63>ContentLink/Nb63,Br63>ContentLink/Br63" && plan.Errors.Count == 0
+                               && plan.Entries[0].Source == System.IO.Path.GetFullPath(pb.OutputPath) && plan.Summary != null && plan.Summary.Contains("remote — Rr63") && plan.Summary.Contains("Mm63");
+                Check(planned, $"T12 (D3 · D4) the plan ships BuiltIn and BuiltInAndRemote at ContentLink/<profile>, in profile order, from the output's full path · Remote and Manual only in the summary (actual: {string.Join(",", places)} · errors {plan.Errors.Count} · \"{plan.Summary}\")");
+
+                var mPlan = ContentPlayerBuild.Plan(new[] { mm }, UnityEditor.BuildTarget.StandaloneOSX);
+                Check(mPlan.Entries.Count == 0 && mPlan.Errors.Count == 0 && mPlan.Summary == null, $"T12b (T24) a project of Manual profiles only: nothing planned, nothing said ({mPlan.Entries.Count} · {mPlan.Errors.Count} · {mPlan.Summary ?? "null"})");
+
+                // the refusals, one at a time
+                string Refused(Action spoil, Action undo, UnityEditor.BuildTarget target = UnityEditor.BuildTarget.StandaloneOSX, bool both = false) { spoil(); var p = ContentPlayerBuild.Plan(both ? new[] { nb, pb } : new[] { nb }, target); undo(); return string.Join(" | ", p.Errors); }
+                var nbOut = nb.OutputPath;
+                var stampPath = System.IO.Path.Combine(nb.OutputPath, ContentBuildStamp.FileName); var stampText = System.IO.File.ReadAllText(stampPath);
+                var markPath = System.IO.Path.Combine(nb.OutputPath, "BuildManifestHash.txt");
+                string noOut = Refused(() => nb.OutputPath += "-gone", () => nb.OutputPath = nb.OutputPath.Substring(0, nb.OutputPath.Length - 5));
+                string noMark = Refused(() => System.IO.File.Move(markPath, markPath + ".x"), () => System.IO.File.Move(markPath + ".x", markPath));
+                string noStamp = Refused(() => System.IO.File.Delete(stampPath), () => System.IO.File.WriteAllText(stampPath, stampText));
+                string otherProfile = Refused(() => System.IO.File.WriteAllText(stampPath, stampText.Replace("\"Nb63\"", "\"Zz63\"")), () => System.IO.File.WriteAllText(stampPath, stampText));
+                string android = Refused(() => { }, () => { }, UnityEditor.BuildTarget.Android, both: true);
+                string win = Refused(() => System.IO.File.WriteAllText(stampPath, stampText.Replace("StandaloneOSX", "StandaloneWindows")), () => System.IO.File.WriteAllText(stampPath, stampText), UnityEditor.BuildTarget.StandaloneWindows64);
+                string newer = Refused(() => System.IO.File.WriteAllText(stampPath, stampText.Replace(Application.unityVersion, "6000.7.0f1")), () => System.IO.File.WriteAllText(stampPath, stampText));
+                string rule = Refused(() => nb.OutputPath = "Assets/StreamingAssets/Nb63", () => nb.OutputPath = nbOut);
+                Check(noOut.Contains("'Nb63' (BuiltIn) has no build") && noMark.Contains("has no build") && noStamp.Contains("was built before its delivery was set") && otherProfile.Contains("holds a build of profile 'Zz63'")
+                      && android.Contains("built for StandaloneOSX, but the player is built for Android") && android.Contains("'Pb63'") && win == "" && newer.Contains("newer engine") && rule.Contains("inside Assets/"),
+                      $"T13 (D6 · D7) the plan refuses what it cannot ship and says what to do: no output · no build marker · no stamp · another profile's stamp · another target (both profiles) · a newer engine · a delivery rule — Windows content for a 64-bit Windows player is shipped (the runtime's table) (actual: {noOut} ‖ {noMark} ‖ {noStamp} ‖ {otherProfile} ‖ {android} ‖ win \"{win}\" ‖ {newer} ‖ {rule})");
+
+                // the processor: prepare → preprocess
+                var ctxType = typeof(UnityEditor.Build.BuildPlayerContext);
+                var ctx = (UnityEditor.Build.BuildPlayerContext)Activator.CreateInstance(ctxType, BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { new UnityEditor.BuildPlayerOptions { locationPathName = System.IO.Path.Combine(tmp63, "p.app"), target = UnityEditor.BuildTarget.StandaloneOSX } }, null);
+                var proc = new ContentPlayerBuild();
+                int logs = Debug.Logs; proc.PrepareForBuild(ctx); bool said = Debug.Logs == logs + 1;
+                var added = (System.Collections.Generic.List<(string Source, string InStreamingAssets)>)ctxType.GetField("StreamingAssets", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(ctx);
+                string thrown = null; try { proc.OnPreprocessBuild(new UnityEditor.Build.Reporting.BuildReport { summary = new UnityEditor.Build.Reporting.BuildSummary { outputPath = System.IO.Path.Combine(tmp63, "p.app") } }); } catch (UnityEditor.Build.BuildFailedException e) { thrown = e.Message; }
+                string notPrepared = null; try { proc.OnPreprocessBuild(new UnityEditor.Build.Reporting.BuildReport { summary = new UnityEditor.Build.Reporting.BuildSummary { outputPath = System.IO.Path.Combine(tmp63, "q.app") } }); } catch (UnityEditor.Build.BuildFailedException e) { notPrepared = e.Message; }
+                System.IO.File.Delete(stampPath);
+                var ctx2 = (UnityEditor.Build.BuildPlayerContext)Activator.CreateInstance(ctxType, BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { new UnityEditor.BuildPlayerOptions { locationPathName = System.IO.Path.Combine(tmp63, "r.app"), target = UnityEditor.BuildTarget.StandaloneOSX } }, null);
+                proc.PrepareForBuild(ctx2);
+                var added2 = (System.Collections.Generic.List<(string Source, string InStreamingAssets)>)ctxType.GetField("StreamingAssets", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(ctx2);
+                string refused = null; try { proc.OnPreprocessBuild(new UnityEditor.Build.Reporting.BuildReport { summary = new UnityEditor.Build.Reporting.BuildSummary { outputPath = System.IO.Path.Combine(tmp63, "r.app") } }); } catch (UnityEditor.Build.BuildFailedException e) { refused = e.Message; }
+                System.IO.File.WriteAllText(stampPath, stampText);
+                Check(said && added.Count == 3 && thrown == null && notPrepared != null && notPrepared.Contains("did not run") && added2.Count == 2 && refused != null && refused.Contains("was built before its delivery was set"),
+                      $"T14 (D16 ⓒ) PrepareForBuild adds the planned folders and says one line · OnPreprocessBuild of the same build passes · a build PrepareForBuild did not run for fails while a profile ships in the player · a refused profile is not added and its reason fails the build in OnPreprocessBuild (actual: said {said} · added {added.Count} · thrown \"{thrown}\" · not prepared \"{notPrepared}\" · added {added2.Count} · \"{refused}\")");
+                foreach (var p in new[] { pb, nb, br, rr }) p.Delivery = ContentBuildSettings.DeliveryMode.Manual;
+                string quiet = null; try { proc.OnPreprocessBuild(new UnityEditor.Build.Reporting.BuildReport { summary = new UnityEditor.Build.Reporting.BuildSummary { outputPath = System.IO.Path.Combine(tmp63, "s.app") } }); } catch (UnityEditor.Build.BuildFailedException e) { quiet = e.Message; }
+                Check(quiet == null, $"T14b a project with no built-in profile is not failed for a build the processor did not prepare ({quiet ?? "none"})");
+
+                // the compatibility overload
+                var ix = new ContentArchives.Index { Target = "StandaloneWindows", UnityVersion = Application.unityVersion, TypeTrees = false, CatalogLayout = ContentCatalog.Layout };
+                bool c1 = ContentArchives.CheckCompatible(ix, "StandaloneWindows64", ContentPlayerBuild.TargetsLoadedBy(UnityEditor.BuildTarget.StandaloneWindows64), out _);
+                ix.UnityVersion = "6000.6.1f1"; bool c2 = !ContentArchives.CheckCompatible(ix, "StandaloneWindows64", ContentPlayerBuild.TargetsLoadedBy(UnityEditor.BuildTarget.StandaloneWindows64), out var w2) && w2.Contains("without type trees");
+                ix.UnityVersion = Application.unityVersion; ix.Target = "StandaloneOSX"; bool c3 = !ContentArchives.CheckCompatible(ix, "Android", ContentPlayerBuild.TargetsLoadedBy(UnityEditor.BuildTarget.Android), out _);
+                ContentArchives.EditorTarget = () => "Android"; bool c4 = ContentArchives.CheckCompatible(ix, "StandaloneOSX", ContentPlayerBuild.TargetsLoadedBy(UnityEditor.BuildTarget.StandaloneOSX), out _) && !ContentArchives.CheckCompatible(ix, out _);
+                ContentArchives.EditorTarget = () => "StandaloneOSX";
+                Check(c1 && c2 && c3 && c4, $"T13b (2-4 ④) the player's target decides, not the editor's active target · the engine rules stay (c1 {c1} · c2 {c2} · c3 {c3} · c4 {c4})");
+                Drop63(pb, nb, br, rr, mm);
+            }
+
+            // ── T22 (W4): content two profiles' builds share ──
+            {
+                var shared = new Texture2D { name = "sh63" }; FakeEngine.AddProjectAsset("Assets/D63/sh63.png", shared);
+                FakeEngine.AddProjectAsset("Assets/E63/own63.png", new Texture2D { name = "own63" });
+                FakeEngine.Folders.Add("Assets/D63"); FakeEngine.Folders.Add("Assets/E63");
+                var d1 = Named63("D1x63", "Assets/D63"); var d2 = Named63("D2x63", "Assets/D63"); var e1 = Named63("E1x63", "Assets/E63");
+                var pk = Named63("Dp63", "Assets/D63"); pk.Archive = ContentBuildSettings.ArchiveMode.Packed; pk.Compression = ContentBuildSettings.CompressionKind.LZ4;
+                var en = Named63("De63", "Assets/D63"); en.Archive = ContentBuildSettings.ArchiveMode.Engine; en.Compression = ContentBuildSettings.CompressionKind.LZ4;
+                Debug.Verbose = false;
+                var rd1 = ContentBuildRunner.Build(d1, showProgress: false);   // first: nothing else built
+                var rpk = ContentBuildRunner.Build(pk, showProgress: false);
+                var ren = ContentBuildRunner.Build(en, showProgress: false);
+                var re1 = ContentBuildRunner.Build(e1, showProgress: false);
+                int warns = Debug.Warnings; int logs = Debug.Logs;
+                var rd2 = ContentBuildRunner.Build(d2, showProgress: false);
+                string line = Debug.LastLog;
+                Debug.Verbose = true;
+                var withD1 = rd2.Duplicates.Find(x => x.Profile == "D1x63"); var withPk = rd2.Duplicates.Find(x => x.Profile == "Dp63");
+                bool ok22 = rd1.Duplicates.Count == 0 && withD1 != null && withD1.Files == 1 && withPk != null && withPk.Files == 1 && rd2.Duplicates.Find(x => x.Profile == "E1x63") == null
+                            && rd2.NotCompared.Contains("De63") && ren.Duplicates.Count == 0 && Debug.Warnings == warns && line != null && line.Contains("also in 'D1x63'") && line.Contains("not compared with De63");
+                Check(ok22, $"T22 (D11 ⓓ · D12 ⓓ) a build's content files found in another profile's last output — flat by its files, packed by its index — are reported in the result and on the build's summary line, not as a warning · an engine archive is not compared and is named · nothing shared, nothing said · a profile built first finds nothing (actual: {ok22} · {string.Join(", ", rd2.Duplicates.ConvertAll(x => x.Profile + ":" + x.Files))} · not compared {string.Join(",", rd2.NotCompared)} · warnings +{Debug.Warnings - warns} · \"{line}\")");
+
+                // ── T21: the line Build all ends with — every pair, and the profiles not compared ──
+                string all = ContentDependencyReport.Summary(new[] { rd1, rpk, ren, re1, rd2 });
+                string none = ContentDependencyReport.Summary(new[] { rd1, ren });
+                Check(all != null && all.Contains("D2x63 ↔ D1x63: 1 files") && all.Contains("D2x63 ↔ Dp63: 1 files") && all.Contains("not compared (engine archive): De63") && none == null,
+                      $"T21 (2-6) Build all ends with one line of every pair found and the profiles that could not be compared · nothing shared and nothing opaque says nothing (actual: \"{all}\" · {none ?? "null"})");
+                Drop63(d1, d2, e1, pk, en);
+
+                // ── IMP021 Plan-C C3 (F-8): this build's dependencies are gathered once, and only when another output shares files ──
+                // flat builds: Compare runs before packing, and a packed result names archives — called again on one it finds nothing to compare
+                var f1 = Named63("F1x63", "Assets/D63"); var f2 = Named63("F2x63", "Assets/D63"); var f3 = Named63("F3x63", "Assets/D63"); var fe = Named63("Fe63", "Assets/E63");
+                foreach (var f in new[] { f1, f2, f3, fe }) f.Archive = ContentBuildSettings.ArchiveMode.None;
+                Debug.Verbose = false;
+                ContentBuildRunner.Build(f1, showProgress: false); ContentBuildRunner.Build(f2, showProgress: false);
+                var rfe = ContentBuildRunner.Build(fe, showProgress: false); var rf3 = ContentBuildRunner.Build(f3, showProgress: false);
+                Debug.Verbose = true;
+                var likely22 = rf3.Duplicates.Find(x => x.Profile == "F1x63")?.Likely ?? new string[0];
+                rf3.Duplicates.Clear(); rf3.NotCompared.Clear();
+                int calls22 = UnityEditor.AssetDatabase.AllCalls;
+                ContentDependencyReport.Compare(f3, rf3, s63.Profiles);
+                int twoShare22 = UnityEditor.AssetDatabase.AllCalls - calls22;
+                rfe.Duplicates.Clear(); rfe.NotCompared.Clear();
+                calls22 = UnityEditor.AssetDatabase.AllCalls;
+                ContentDependencyReport.Compare(fe, rfe, s63.Profiles);
+                int noShare22 = UnityEditor.AssetDatabase.AllCalls - calls22;
+                var again22 = rf3.Duplicates.Find(x => x.Profile == "F1x63");
+                Check(twoShare22 == 3 && noShare22 == 0 && rf3.Duplicates.Count == 2 && rfe.Duplicates.Count == 0 && again22 != null && string.Join(",", again22.Likely) == string.Join(",", likely22),
+                      $"C3 (F-8) a build sharing files with two other outputs gathers its own dependencies once (searches: this one 1 + the others 2) · a build sharing nothing gathers none · the likely sources stay (actual: {twoShare22} · {noShare22} · {rf3.Duplicates.Count} · {rfe.Duplicates.Count} · likely {string.Join(",", again22?.Likely ?? new string[0])} / {string.Join(",", likely22)})");
+                Drop63(f1, f2, f3, fe);
+            }
+
+            // ── IMP021 Plan-A (A1 ~ A8): what the player build trusts — a failed post-processor's stamp, the archive mode, a target outside the table, a plan that throws, an undefined delivery ──
+            {
+                FakeEngine.AddProjectAsset("Assets/C63/a21.png", new Texture2D { name = "a21" });
+                var saved21 = new System.Collections.Generic.List<(ContentBuildSettings.Profile P, ContentBuildSettings.DeliveryMode D)>();
+                foreach (var p in s63.Profiles) { saved21.Add((p, p.Delivery)); p.Delivery = ContentBuildSettings.DeliveryMode.Manual; }   // the processor reads every profile: only this block's ship
+                ContentBuildSettings.Profile A21(string name, ContentBuildSettings.DeliveryMode d, ContentBuildSettings.ArchiveMode a)
+                { var p = Named63(name); p.Delivery = d; p.Archive = a; p.Compression = a == ContentBuildSettings.ArchiveMode.None ? ContentBuildSettings.CompressionKind.Uncompressed : ContentBuildSettings.CompressionKind.LZ4; return p; }
+                ContentBuildResult Build21(ContentBuildSettings.Profile p) { Debug.Verbose = false; try { return ContentBuildRunner.Build(p, showProgress: false); } finally { Debug.Verbose = true; } }
+                string Plan21(ContentBuildSettings.Profile p, UnityEditor.BuildTarget t = UnityEditor.BuildTarget.StandaloneOSX) => string.Join(" | ", ContentPlayerBuild.Plan(new[] { p }, t).Errors);
+                string StampOf(ContentBuildSettings.Profile p) => System.IO.Path.Combine(p.OutputPath, ContentBuildStamp.FileName);
+                var made21 = new System.Collections.Generic.List<ContentBuildSettings.Profile>();
+                ContentBuildSettings.Profile Made(ContentBuildSettings.Profile p) { made21.Add(p); return p; }
+
+                // A1: a build that succeeds is stamped with its archive mode, listed, and shipped
+                var ok21 = Made(A21("Ok21", ContentBuildSettings.DeliveryMode.BuiltIn, ContentBuildSettings.ArchiveMode.None));
+                var rOk21 = Build21(ok21); var sOk21 = ContentBuildStamp.Read(ok21.OutputPath);
+                Check(rOk21.Succeeded && sOk21 != null && sOk21.Archive == "None" && Array.IndexOf(rOk21.Files, ContentBuildStamp.FileName) >= 0 && Plan21(ok21) == "",
+                      $"A1 (D2) a build that succeeds is stamped with its archive mode, lists the stamp and ships (actual: {rOk21.Succeeded} · '{sOk21?.Archive}' · '{Plan21(ok21)}')");
+
+                // A2: a post-processor that fails takes this build's stamp away — the player build refuses it and says why
+                var pp21 = Made(A21("Pp21", ContentBuildSettings.DeliveryMode.BuiltIn, ContentBuildSettings.ArchiveMode.None));
+                pp21.PostProcessors = new[] { typeof(PpThrow).FullName };
+                var rPp21 = Build21(pp21); string ePp21 = Plan21(pp21);
+                Check(!rPp21.Succeeded && !System.IO.File.Exists(StampOf(pp21)) && Array.IndexOf(rPp21.Files, ContentBuildStamp.FileName) < 0
+                      && ePp21.Contains("its last build failed") && ePp21.Contains("was built before its delivery was set"),
+                      $"A2 (D1 ⓑ) a post-processor that fails takes this build's stamp away — not listed, and the player build refuses the folder naming the failure (actual: {rPp21.Succeeded} · stamp {System.IO.File.Exists(StampOf(pp21))} · '{ePp21}')");
+
+                // A2b: a build that fails before the engine leaves the previous build and its stamp
+                var root21 = ok21.SourceRoot; ok21.SourceRoot = "";
+                var rEarly21 = Build21(ok21); ok21.SourceRoot = root21;
+                Check(!rEarly21.Succeeded && System.IO.File.Exists(StampOf(ok21)) && Plan21(ok21) == "",
+                      $"A2b (W1 · risk 5) a build that fails before the engine keeps the previous build and its stamp — only a stamp this build wrote is taken away (actual: {rEarly21.Succeeded} · stamp {System.IO.File.Exists(StampOf(ok21))} · '{Plan21(ok21)}')");
+
+                // A3: the archive mode changed without a rebuild — both ways
+                var sw21 = Made(A21("Sw21", ContentBuildSettings.DeliveryMode.BuiltIn, ContentBuildSettings.ArchiveMode.None)); Build21(sw21);
+                sw21.Archive = ContentBuildSettings.ArchiveMode.Packed; sw21.Compression = ContentBuildSettings.CompressionKind.LZ4; sw21.Delivery = ContentBuildSettings.DeliveryMode.BuiltInAndRemote;
+                string eSw21 = Plan21(sw21);
+                var sp21 = Made(A21("Sp21", ContentBuildSettings.DeliveryMode.BuiltIn, ContentBuildSettings.ArchiveMode.Packed)); Build21(sp21);
+                sp21.Archive = ContentBuildSettings.ArchiveMode.None; sp21.Compression = ContentBuildSettings.CompressionKind.Uncompressed;
+                string eSp21 = Plan21(sp21);
+                Check(eSw21.Contains("'Sw21' (BuiltInAndRemote)") && eSw21.Contains("was built as None, the profile is Packed") && eSp21.Contains("was built as Packed, the profile is None"),
+                      $"A3 (D2) a profile whose archive mode changed after its last build is refused, both ways (actual: '{eSw21}' ‖ '{eSp21}')");
+
+                // A4: a stamp written before the archive mode was recorded
+                var stampText21 = System.IO.File.ReadAllText(StampOf(ok21));
+                System.IO.File.WriteAllText(StampOf(ok21), System.Text.RegularExpressions.Regex.Replace(stampText21, "\\s*\"Archive\"\\s*:\\s*\"[^\"]*\",", ""));
+                string eOld21 = Plan21(ok21); bool fieldGone21 = !System.IO.File.ReadAllText(StampOf(ok21)).Contains("\"Archive\"");
+                System.IO.File.WriteAllText(StampOf(ok21), stampText21);
+                Check(fieldGone21 && eOld21.Contains("before its archive mode was recorded") && Plan21(ok21) == "",
+                      $"A4 (D2 · E12) a stamp without the archive field reads \"\" and asks for a rebuild — the field back, it ships again (actual: field gone {fieldGone21} · '{eOld21}')");
+
+                // A5: a player target outside the table loads only content built for it
+                var web21 = Made(A21("Web21", ContentBuildSettings.DeliveryMode.BuiltIn, ContentBuildSettings.ArchiveMode.None)); Build21(web21);
+                string eWeb21 = Plan21(web21, UnityEditor.BuildTarget.WebGL);
+                var active21 = UnityEditor.EditorUserBuildSettings.activeBuildTarget;
+                UnityEditor.EditorUserBuildSettings.activeBuildTarget = UnityEditor.BuildTarget.WebGL; Build21(web21); UnityEditor.EditorUserBuildSettings.activeBuildTarget = active21;
+                string eWeb221 = Plan21(web21, UnityEditor.BuildTarget.WebGL);
+                Check(eWeb21.Contains("built for StandaloneOSX, but the player is built for WebGL") && eWeb221 == "",
+                      $"A5 (D3) a player for a target outside the table ships only content built for that target (actual: '{eWeb21}' ‖ '{eWeb221}')");
+
+                // A6: an undefined delivery value
+                var bad21 = Made(Named63("Bad21")); bad21.Delivery = (ContentBuildSettings.DeliveryMode)7;
+                var pBad21 = ContentPlayerBuild.Plan(new[] { bad21 }, UnityEditor.BuildTarget.StandaloneOSX);
+                Check(pBad21.Errors.Count == 1 && pBad21.Errors[0].Contains("delivery 7 is not a DeliveryMode") && pBad21.Summary != null && pBad21.Entries.Count == 0,
+                      $"A6 (D5) an undefined delivery value fails the plan — not listed as remote (actual: {string.Join(" | ", pBad21.Errors)} · \"{pBad21.Summary}\")");
+                bad21.Delivery = ContentBuildSettings.DeliveryMode.Manual;
+
+                // A7 · A8: the processor — a plan that throws fails the build where the report counts it; a project of Manual profiles is left alone
+                var ctxType21 = typeof(UnityEditor.Build.BuildPlayerContext);
+                UnityEditor.Build.BuildPlayerContext Ctx21(string location) => (UnityEditor.Build.BuildPlayerContext)Activator.CreateInstance(ctxType21, BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { new UnityEditor.BuildPlayerOptions { locationPathName = location, target = UnityEditor.BuildTarget.StandaloneOSX } }, null);
+                UnityEditor.Build.Reporting.BuildReport Report21(string location) => new UnityEditor.Build.Reporting.BuildReport { summary = new UnityEditor.Build.Reporting.BuildSummary { outputPath = location } };
+                var proc21 = new ContentPlayerBuild();
+                foreach (var p in made21) p.Delivery = ContentBuildSettings.DeliveryMode.Manual;
+                ok21.Delivery = ContentBuildSettings.DeliveryMode.BuiltIn;
+                var loc21 = System.IO.Path.Combine(tmp63, "a7.app");
+                var lockDir21 = System.IO.Path.Combine(ok21.OutputPath, "locked21");   // a folder under the output: the build's hash file stays readable (IMP021 Plan-C D4)
+                System.IO.Directory.CreateDirectory(lockDir21);
+                System.IO.File.SetUnixFileMode(lockDir21, System.IO.UnixFileMode.None);
+                bool locked21 = false; try { System.IO.Directory.GetFiles(ok21.OutputPath, "*", System.IO.SearchOption.AllDirectories); } catch (UnauthorizedAccessException) { locked21 = true; }
+                string prepThrew21 = null, failed721 = null;
+                if (locked21)
+                {
+                    try { proc21.PrepareForBuild(Ctx21(loc21)); } catch (Exception e) { prepThrew21 = e.GetType().Name; }
+                    try { proc21.OnPreprocessBuild(Report21(loc21)); } catch (UnityEditor.Build.BuildFailedException e) { failed721 = e.Message; }
+                }
+                System.IO.File.SetUnixFileMode(lockDir21, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite | System.IO.UnixFileMode.UserExecute);
+                string next721 = "none"; try { proc21.PrepareForBuild(Ctx21(loc21)); proc21.OnPreprocessBuild(Report21(loc21)); } catch (Exception e) { next721 = e.GetType().Name + ": " + e.Message; }
+                Check(!locked21 || (prepThrew21 == null && failed721 != null && failed721.Contains("could not be planned") && failed721.Contains("UnauthorizedAccessException") && next721 == "none"),
+                      $"A7 (D4) a plan that throws (a folder under the output it cannot read) does not escape PrepareForBuild — OnPreprocessBuild fails the build with it, and the next build is not failed by it {(locked21 ? "" : "(SKIPPED: the folder stays readable — running as root?)")} (actual: prepare threw {prepThrew21 ?? "nothing"} · '{failed721}' · next {next721})");
+
+                ok21.Delivery = ContentBuildSettings.DeliveryMode.Manual;
+                string manual821 = "none"; try { proc21.PrepareForBuild(Ctx21("")); proc21.OnPreprocessBuild(Report21("")); } catch (Exception e) { manual821 = e.GetType().Name + ": " + e.Message; }
+                Check(manual821 == "none", $"A8 (D4) a project of Manual profiles is left alone — even a player build whose location cannot be read as a path (actual: {manual821})");
+
+                foreach (var p in made21) s63.Remove(p.Name);
+                foreach (var (p, d) in saved21) p.Delivery = d;
+            }
+            try { System.IO.Directory.Delete(tmp63, true); } catch (System.IO.IOException) { }
+            Check(!System.IO.Directory.Exists(tmp63), $"C6 (IMP021 Plan-C · F-11) the section leaves no temporary folder ({tmp63})");
+        }
+
+        Console.WriteLine("64) IMP020 certificate pins — off by default · a pinned key instead of the system's check · a new handler per request · the user's handler wins · pins checked in CheckAsync · the SubjectPublicKeyInfo walk · a redirect away from https");
+        {
+            var root64 = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "clink-64-" + Guid.NewGuid().ToString("N"));
+            var cache64 = System.IO.Path.Combine(root64, "cache");
+            const string Base64U = "https://pinned.test/osx/Main";
+            var utf64 = new System.Text.UTF8Encoding(false);
+            var now64 = DateTimeOffset.UtcNow;
+            System.Security.Cryptography.X509Certificates.X509Certificate2 Cert64(System.Security.Cryptography.AsymmetricAlgorithm key, string cn = "CN=pinned.test")
+            {
+                var req = key is System.Security.Cryptography.RSA rsa
+                    ? new System.Security.Cryptography.X509Certificates.CertificateRequest(cn, rsa, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1)
+                    : new System.Security.Cryptography.X509Certificates.CertificateRequest(cn, (System.Security.Cryptography.ECDsa)key, System.Security.Cryptography.HashAlgorithmName.SHA256);
+                return req.CreateSelfSigned(now64.AddDays(-1), now64.AddYears(1));
+            }
+            // the oracle: .NET's own SubjectPublicKeyInfo — not the package's walk
+            string Pin64(System.Security.Cryptography.X509Certificates.X509Certificate2 c) { using var sha = System.Security.Cryptography.SHA256.Create(); return "sha256/" + Convert.ToBase64String(sha.ComputeHash(c.PublicKey.ExportSubjectPublicKeyInfo())); }
+            byte[] Bytes64(string pin) => Convert.FromBase64String(pin.Substring(7));
+            var keyA = System.Security.Cryptography.RSA.Create(2048);
+            var keyB = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+            var certA = Cert64(keyA); var certB = Cert64(keyB, "CN=mirror.test");
+            string pinA = Pin64(certA), pinB = Pin64(certB);
+            void Fresh64()
+            {
+                Init(typeof(ContentService), "ResetStatics");
+                FakeEngine.Mounts.Clear(); FakeEngine.Namespaces.Clear(); FakeEngine.Registered.Clear(); FakeEngine.MountFrames = 0;
+                FakeWeb.Reset(); FakeWeb.DefaultCertificate = certA.RawData;
+                ContentRemote.ProfileFallback = null; ContentRemote.MaxConcurrentWebRequests = 3;
+                ContentArchives.EditorTarget = () => "StandaloneOSX";
+                Application.platform = RuntimePlatform.OSXEditor; Application.unityVersion = "6000.6.0f1";
+                if (System.IO.Directory.Exists(root64)) System.IO.Directory.Delete(root64, true);
+                System.IO.Directory.CreateDirectory(cache64);
+            }
+            (byte[] json, string hash, System.Collections.Generic.Dictionary<string, byte[]> files) Build64(int count = 2)
+            {
+                var r = new System.Random(64);
+                var files = new System.Collections.Generic.Dictionary<string, byte[]>();
+                var archives = new ContentArchives.Archive[count];
+                for (int i = 0; i < count; ++i)
+                {
+                    var b = new byte[2000 + i]; r.NextBytes(b);
+                    var name = $"Main.a{i}-0064{i}.archive";
+                    files[name] = b;
+                    archives[i] = new ContentArchives.Archive { File = name, Bytes = b.Length, InputBytes = b.Length, Crc = "00000000", Md5 = Md5Of(b), Files = new[] { $"f{i}.cf" } };
+                }
+                var index = new ContentArchives.Index { Profile = "Main", Target = "StandaloneOSX", UnityVersion = "6000.6.0f1", TypeTrees = true, CatalogLayout = ContentCatalog.Layout, ContentVersion = "1", Compression = "LZ4", MaxArchiveMB = 20, Archives = archives };
+                var json = utf64.GetBytes(JsonUtility.ToJson(index, true));
+                return (json, Md5Of(json), files);
+            }
+            void Serve64((byte[] json, string hash, System.Collections.Generic.Dictionary<string, byte[]> files) b, string url = Base64U, bool systemTrusts = true, byte[] cert = null)
+            {
+                FakeWeb.Serve(url + "/archives.hash", System.Text.Encoding.ASCII.GetBytes(b.hash + "\n"));
+                FakeWeb.Serve(url + "/archives.json", b.json);
+                foreach (var kv in b.files) FakeWeb.Serve(url + "/" + kv.Key, kv.Value);
+                foreach (var kv in FakeWeb.Files) if (kv.Key.StartsWith(url + "/", StringComparison.Ordinal)) { kv.Value.SystemTrusts = systemTrusts; kv.Value.Certificate = cert; }
+            }
+            ContentRemoteOptions Opt64(params string[] pins) => new ContentRemoteOptions { CacheRoot = cache64, CertificatePins = pins };
+            ContentRemote Check64(ContentRemoteOptions o, string url = Base64U) => ContentRemote.CheckAsync("Main", url, o).GetAwaiter().GetResult();
+            bool Get64(ContentRemote r) { Debug.Verbose = false; try { return r.DownloadAsync().GetAwaiter().GetResult(); } finally { Debug.Verbose = true; } }
+            string Pem64(byte[] der) => "-----BEGIN CERTIFICATE-----\n" + Convert.ToBase64String(der, Base64FormattingOptions.InsertLineBreaks) + "\n-----END CERTIFICATE-----\n";
+            const string Name0 = "Main.a0-00640.archive";
+
+            // ── T1: off by default — no handler on any request, the system decides ──
+            {
+                Fresh64(); var b = Build64(); Serve64(b, systemTrusts: false);
+                var q1 = Check64(new ContentRemoteOptions { CacheRoot = cache64, RetryCount = 2 });
+                bool none1 = FakeWeb.Sent.TrueForAll(s => s.Handler == null);
+                int hashGets = FakeWeb.Count(Base64U + "/archives.hash");
+                Fresh64(); Serve64(b);
+                var q2 = Check64(Opt64()); bool ok2 = q2.Source == ContentRemoteSource.Remote && Get64(q2);
+                bool none2 = FakeWeb.Sent.Count == 4 && FakeWeb.Sent.TrueForAll(s => s.Handler == null) && FakeWeb.HandlerCalls == 0;
+                Fresh64(); Serve64(b);
+                var q3 = Check64(Opt64(new string[0])); bool ok3 = q3.Source == ContentRemoteSource.Remote && Get64(q3) && FakeWeb.Sent.TrueForAll(s => s.Handler == null);
+                Check(q1.Source == ContentRemoteSource.None && q1.Error == "archives.hash: SSL CA certificate error" && none1 && hashGets == 1 && ok2 && none2 && ok3,
+                      $"T1 off by default: no pins (null or empty) — no certificate handler on any request, the system's check decides · a self-signed server is None in the engine's words and is not retried ({q1.Source} '{q1.Error}' · hash requests {hashGets} · trusted {ok2}/{none2} · empty {ok3})");
+            }
+
+            // ── T2: the right pin trusts a self-signed server ──
+            {
+                Fresh64(); var b = Build64(); Serve64(b, systemTrusts: false);
+                var r = Check64(Opt64(pinA)); bool got = r.Source == ContentRemoteSource.Remote && Get64(r);
+                bool committed = System.IO.File.Exists(System.IO.Path.Combine(cache64, "Main", "archives.json"));
+                Check(got && committed && r.Error == null && FakeWeb.HandlerCalls == FakeWeb.Sent.Count && FakeWeb.Sent.Count == 4,
+                      $"T2 the right pin: a self-signed server is checked and downloaded, its index committed · the pins' handler decided every request ({r.Source} · {got} · committed {committed} · calls {FakeWeb.HandlerCalls}/{FakeWeb.Sent.Count} · '{r.Error}')");
+            }
+
+            // ── T3: a wrong pin refuses a server the system trusts · the error names the server's key · the cache stands in ──
+            {
+                Fresh64(); var b = Build64(); Serve64(b);
+                var r = Check64(Opt64(pinB));
+                bool none = r.Source == ContentRemoteSource.None && r.Error == $"archives.hash: SSL CA certificate error — the server's key is {pinA}, not one of the 1 certificate pins";
+                var ok = Check64(Opt64(pinA)); bool first = ok.Source == ContentRemoteSource.Remote && Get64(ok);
+                var again = Check64(Opt64(pinB, pinB));
+                bool cache = again.Source == ContentRemoteSource.Cache && again.Error == $"archives.hash: SSL CA certificate error — the server's key is {pinA}, not one of the 2 certificate pins";
+                Check(none && first && cache,
+                      $"T3 a wrong pin refuses even a server the system trusts · the error names the server's key as a pin and how many pins there are · no cache: None · a complete cache: the cache ({r.Source} '{r.Error}' · {first} · {again.Source} '{again.Error}')");
+            }
+
+            // ── T4: a new handler per remote request, disposed with it ──
+            {
+                Fresh64(); var b = Build64(3); Serve64(b, systemTrusts: false);
+                var r = Check64(Opt64(pinA)); bool got = Get64(r);
+                var handlers = FakeWeb.Sent.ConvertAll(s => s.Handler);
+                var distinct = new System.Collections.Generic.HashSet<UnityEngine.Networking.CertificateHandler>(handlers);
+                bool all = handlers.TrueForAll(h => h is ContentCertificatePins && h.Disposed);
+                Check(got && FakeWeb.Sent.Count == 5 && distinct.Count == 5 && all,
+                      $"T4 a new handler per remote request — the hash, the index and three archives: five requests, five handlers, each disposed with its request ({got} · {FakeWeb.Sent.Count} sent · {distinct.Count} distinct · all the pins' and disposed {all})");
+            }
+
+            // ── T5: two pins — the second alone is enough ──
+            {
+                Fresh64(); var b = Build64(); Serve64(b, systemTrusts: false);
+                var r = Check64(Opt64(pinB, pinA)); bool got = r.Source == ContentRemoteSource.Remote && Get64(r);
+                Check(got, $"T5 two pins (the next key, then this one): the second alone is enough ({r.Source} · '{r.Error}')");
+            }
+
+            // ── T6: the built-in index and copies (file://) get no handler ──
+            {
+                Fresh64(); var b = Build64(); Serve64(b, systemTrusts: false);
+                var bi = System.IO.Path.Combine(root64, "builtin"); System.IO.Directory.CreateDirectory(bi);
+                System.IO.File.WriteAllBytes(System.IO.Path.Combine(bi, "archives.json"), b.json);
+                foreach (var kv in b.files) System.IO.File.WriteAllBytes(System.IO.Path.Combine(bi, kv.Key), kv.Value);
+                var o = Opt64(pinA); o.BuiltInDirectory = bi;
+                var r = Check64(o); bool got = Get64(r);
+                var local = FakeWeb.Sent.FindAll(s => s.Url.StartsWith("file://", StringComparison.Ordinal));
+                var remote = FakeWeb.Sent.FindAll(s => s.Url.StartsWith("https://", StringComparison.Ordinal));
+                bool none = local.Count == 3 && local.TrueForAll(s => s.Handler == null) && remote.Count == 2 && remote.TrueForAll(s => s.Handler is ContentCertificatePins);
+                Check(got && none, $"T6 the built-in index and the built-in copies (file://) get no handler, pins or not — the remote ones do ({got} · {local.Count} local · {remote.Count} remote · {none})");
+            }
+
+            // ── T7: the user's handler wins ──
+            {
+                Fresh64(); var b = Build64(); Serve64(b, systemTrusts: false);
+                int seenNull = 0, overrides = 0;
+                var o = Opt64(pinB);   // a pin that would refuse: the user's handler decides instead
+                o.WebRequestOverride = q => { ++overrides; if (q.certificateHandler == null) ++seenNull; q.certificateHandler = new Accept64(); };
+                var r = Check64(o); bool got = r.Source == ContentRemoteSource.Remote && Get64(r);
+                bool users = FakeWeb.Sent.Count == 4 && FakeWeb.Sent.TrueForAll(s => s.Handler is Accept64);
+                Check(got && users && overrides == 4 && seenNull == 4,
+                      $"T7 a handler WebRequestOverride sets wins — the package adds none · the override runs before the package's handler would be set, on every request ({got} · users {users} · overrides {overrides} · saw none {seenNull})");
+            }
+
+            // ── T8: pins that are not pins — refused by CheckAsync, in the simulation too ──
+            {
+                Fresh64(); var b = Build64(); Serve64(b);
+                string Threw(string[] pins, bool simulated = false)
+                {
+                    ContentRemote.ProfileFallback = simulated ? (p => cache64) : null;
+                    try { Check64(Opt64(pins)); return null; } catch (ArgumentException e) { return e.Message; } finally { ContentRemote.ProfileFallback = null; }
+                }
+                var good = pinA.Substring(7);
+                var bad = new[] { new[] { good }, new[] { "SHA256/" + good }, new[] { "sha256/" + good.Substring(0, 43) }, new[] { "sha256/not base64!" }, new[] { "sha256/" + Convert.ToBase64String(new byte[31]) }, new[] { "sha256/" + Convert.ToBase64String(new byte[33]) }, new[] { pinA, null } };
+                var msgs = Array.ConvertAll(bad, p => Threw(p));
+                bool allThrow = Array.TrueForAll(msgs, m => m != null);
+                bool names = msgs[6] != null && msgs[6].Contains("pin 1 ") && msgs[3].Contains("'sha256/not base64!'");
+                bool sim = Threw(new[] { "sha256/x" }, simulated: true) != null;
+                bool newline = Threw(new[] { pinA + "\n" }) == null;
+                Check(allThrow && names && sim && newline,
+                      $"T8 a pin that is not 'sha256/' and the base64 of 32 bytes — no prefix · SHA256/ · no '=' · not base64 · 31 · 33 bytes · null — is an ArgumentException from CheckAsync naming which and what, before the simulation · a pin read from a file with its newline is fine ({string.Join(" | ", Array.ConvertAll(msgs, m => m == null ? "none" : "threw"))} · names {names} · simulated {sim} · newline {newline})");
+            }
+
+            // ── T9: pins need an https base URL ──
+            {
+                Fresh64(); var b = Build64(); Serve64(b, "http://plain.test/osx/Main"); Serve64(b, "HTTPS://Pinned.test/osx/Main", systemTrusts: false);
+                bool threw = false; try { Check64(Opt64(pinA), "http://plain.test/osx/Main"); } catch (ArgumentException) { threw = true; }
+                var plain = Check64(Opt64(), "http://plain.test/osx/Main");
+                var upper = Check64(Opt64(pinA), "HTTPS://Pinned.test/osx/Main");
+                Check(threw && plain.Source == ContentRemoteSource.Remote && upper.Source == ContentRemoteSource.Remote,
+                      $"T9 pins with an http base URL are an ArgumentException — pins cannot hold over plain http · without pins http is as before · HTTPS in capitals is https (threw {threw} · plain {plain.Source} · upper {upper.Source} '{upper.Error}')");
+            }
+
+            // ── T10 · T11: the SubjectPublicKeyInfo walk against .NET ──
+            {
+                var kinds = new System.Collections.Generic.List<(string, System.Security.Cryptography.X509Certificates.X509Certificate2)> { ("rsa2048", certA), ("rsa4096", Cert64(System.Security.Cryptography.RSA.Create(4096))), ("p256", certB),
+                    ("p384", Cert64(System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP384))), ("p521", Cert64(System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP521))) };
+                var caKey = System.Security.Cryptography.RSA.Create(2048);
+                var caReq = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=ca", caKey, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+                caReq.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension(true, false, 0, true));
+                var ca = caReq.CreateSelfSigned(now64.AddDays(-1), now64.AddYears(1));
+                var leafKey = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+                var leaf = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=leaf", leafKey, System.Security.Cryptography.HashAlgorithmName.SHA256)
+                    .Create(ca.SubjectName, System.Security.Cryptography.X509Certificates.X509SignatureGenerator.CreateForRSA(caKey, System.Security.Cryptography.RSASignaturePadding.Pkcs1), now64.AddDays(-1), now64.AddMonths(1), new byte[] { 6, 4 });
+                kinds.Add(("ca-signed leaf", leaf));
+                var wrong = new System.Collections.Generic.List<string>();
+                foreach (var (label, c) in kinds)
+                {
+                    var pin = Pin64(c);
+                    var h = new ContentCertificatePins(new[] { Bytes64(pin) });
+                    if (!h.Validate(c.RawData)) wrong.Add(label + " (der)");
+                    if (!h.Validate(System.Text.Encoding.ASCII.GetBytes(Pem64(c.RawData)))) wrong.Add(label + " (pem)");
+                }
+                var chain = System.Text.Encoding.ASCII.GetBytes(Pem64(leaf.RawData) + Pem64(ca.RawData));
+                bool chainLeaf = new ContentCertificatePins(new[] { Bytes64(Pin64(leaf)) }).Validate(chain) && !new ContentCertificatePins(new[] { Bytes64(Pin64(ca)) }).Validate(chain);
+                Check(wrong.Count == 0 && chainLeaf,
+                      $"T10 the walk finds the SubjectPublicKeyInfo .NET finds — RSA 2048 · 4096 (a length in two bytes) · P-256 · P-384 · P-521 · a leaf a CA signed — as DER and as PEM · of a PEM chain the first, the leaf ({(wrong.Count == 0 ? "all" : "wrong: " + string.Join(", ", wrong))} · chain {chainLeaf})");
+
+                // a certificate with no version field (v1): the same tbsCertificate without its [0]
+                System.Collections.Generic.List<byte[]> Split64(byte[] d, int p, int end)
+                {
+                    var list = new System.Collections.Generic.List<byte[]>();
+                    while (p < end)
+                    {
+                        int start = p; ++p; int len = d[p++];
+                        if (len >= 0x80) { int n = len & 0x7F; len = 0; while (n-- > 0) len = (len << 8) | d[p++]; }
+                        p += len; var e = new byte[p - start]; Array.Copy(d, start, e, 0, e.Length); list.Add(e);
+                    }
+                    return list;
+                }
+                int Body64(byte[] e) { int len = e[1]; return len < 0x80 ? 2 : 2 + (len & 0x7F); }
+                byte[] Wrap64(byte tag, System.Collections.Generic.List<byte[]> parts)
+                {
+                    int n = 0; foreach (var x in parts) n += x.Length;
+                    var head = n < 0x80 ? new byte[] { tag, (byte)n } : n < 0x100 ? new byte[] { tag, 0x81, (byte)n } : new byte[] { tag, 0x82, (byte)(n >> 8), (byte)n };
+                    var o = new byte[head.Length + n]; Array.Copy(head, o, head.Length); int at = head.Length; foreach (var x in parts) { Array.Copy(x, 0, o, at, x.Length); at += x.Length; }
+                    return o;
+                }
+                var outer = Split64(certA.RawData, Body64(certA.RawData), certA.RawData.Length);
+                var tbs = Split64(outer[0], Body64(outer[0]), outer[0].Length);
+                bool hadVersion = tbs[0][0] == 0xA0; tbs.RemoveAt(0);
+                var v1 = Wrap64(0x30, new System.Collections.Generic.List<byte[]> { Wrap64(0x30, tbs), outer[1], outer[2] });
+                bool v1ok = hadVersion && new ContentCertificatePins(new[] { Bytes64(pinA) }).Validate(v1);
+                Check(v1ok, $"T11 a certificate with no version field (v1): the walk skips [0] only when it is there ({hadVersion} · {v1ok})");
+                foreach (var (_, c) in kinds) if (c != certA && c != certB) c.Dispose();   // a certificate made with its key holds a temporary keychain until disposed (macOS)
+                ca.Dispose();
+            }
+
+            // ── T12: what is not a certificate — refused, never thrown ──
+            {
+                var h = new ContentCertificatePins(new[] { new byte[32] });
+                int threw = 0, accepted = 0, truncAccepted = 0;
+                bool Try(byte[] x)
+                {
+                    bool found = false;
+                    try { found = ContentCertificatePins.TrySpki(x, out _, out _); } catch (Exception) { ++threw; }
+                    try { if (h.Validate(x)) ++accepted; } catch (Exception) { ++threw; }
+                    return found;
+                }
+                var der = certA.RawData;
+                bool emptyNull = !Try(null) & !Try(new byte[0]);
+                for (int n = 0; n < der.Length; ++n) { var x = new byte[n]; Array.Copy(der, x, n); if (Try(x)) ++truncAccepted; }
+                for (int i = 0; i < 40; ++i) { var x = (byte[])der.Clone(); x[i] ^= 0xFF; Try(x); }
+                var big = (byte[])der.Clone(); big[1] = 0x84; bool four = !Try(big);
+                var huge = (byte[])der.Clone(); huge[2] = 0xFF; huge[3] = 0xFF; bool past = !Try(huge);
+                var rnd = new System.Random(64);
+                for (int i = 0; i < 2000; ++i) { var x = new byte[rnd.Next(0, 64)]; rnd.NextBytes(x); if (x.Length > 0 && rnd.Next(2) == 0) x[0] = 0x30; Try(x); }
+                bool text = h.Refused == "the server's certificate could not be read";
+                Check(threw == 0 && accepted == 0 && truncAccepted == 0 && emptyNull && four && past && text,
+                      $"T12 null · empty · every truncation of a certificate · flipped header bytes · a length of four bytes · a length past the end · 2000 random byte runs: refused, never thrown — 'could not be read' (threw {threw} · accepted {accepted} · truncations read {truncAccepted} · {emptyNull}/{four}/{past} · '{h.Refused}')");
+            }
+
+            // ── T13: a refusal is not retried — the hash, and an archive ──
+            {
+                Fresh64(); var b = Build64(); Serve64(b);
+                var o = Opt64(pinB); o.RetryCount = 3;
+                var r = Check64(o); int hashGets = FakeWeb.Count(Base64U + "/archives.hash");
+                Fresh64(); Serve64(b);
+                foreach (var kv in b.files) FakeWeb.Files[Base64U + "/" + kv.Key].Certificate = certB.RawData;   // the archives come from another key
+                var o2 = Opt64(pinA); o2.RetryCount = 3;
+                var q2 = Check64(o2); bool got = Get64(q2); int a0 = FakeWeb.Count(Base64U + "/" + Name0);
+                Check(r.Source == ContentRemoteSource.None && hashGets == 1 && q2.Source == ContentRemoteSource.Remote && !got && a0 == 1 && q2.Error != null && q2.Error.Contains("the server's key is " + pinB),
+                      $"T13 a refused key is not retried, RetryCount 3 or not — the hash once · an archive from another key once, the download failing with that key ({hashGets} · {q2.Source} {got} · {a0} · '{q2.Error}')");
+            }
+
+            // ── T14: a redirect away from https fails the request · https to https is checked at its target ──
+            {
+                Fresh64(); var b = Build64(); Serve64(b, systemTrusts: false);
+                FakeWeb.Serve("http://plain.test/archives.hash", System.Text.Encoding.ASCII.GetBytes(b.hash + "\n"));
+                FakeWeb.Files[Base64U + "/archives.hash"].RedirectTo = "http://plain.test/archives.hash";
+                var o = Opt64(pinA); o.RetryCount = 3;
+                var r = Check64(o);
+                bool hashDown = r.Source == ContentRemoteSource.None && r.Error == "archives.hash: redirected to 'http://plain.test/archives.hash', which is not https — the certificate pins cannot hold" && FakeWeb.Count(Base64U + "/archives.hash") == 1;
+
+                Fresh64(); Serve64(b);
+                FakeWeb.Serve("http://plain.test/archives.hash", System.Text.Encoding.ASCII.GetBytes(b.hash + "\n"));
+                FakeWeb.Files[Base64U + "/archives.hash"].RedirectTo = "http://plain.test/archives.hash";
+                var noPins = Check64(Opt64());
+                bool unchanged = noPins.Source == ContentRemoteSource.Remote && noPins.Error == null;
+
+                Fresh64(); Serve64(b, systemTrusts: false);
+                FakeWeb.Serve("http://plain.test/a0", b.files[Name0]);
+                FakeWeb.Files[Base64U + "/" + Name0].RedirectTo = "http://plain.test/a0";
+                var o3 = Opt64(pinA); o3.RetryCount = 3;
+                var q2 = Check64(o3); bool got2 = Get64(q2);
+                var part = System.IO.Path.Combine(cache64, "Main", Name0 + ".part");
+                bool archiveDown = q2.Source == ContentRemoteSource.Remote && !got2 && q2.Error != null && q2.Error.Contains($"'{Name0}': redirected to 'http://plain.test/a0'") && !System.IO.File.Exists(part)
+                                   && !System.IO.File.Exists(System.IO.Path.Combine(cache64, "Main", Name0)) && FakeWeb.Count(Base64U + "/" + Name0) == 1;
+
+                void Mirror64() { FakeWeb.Serve("https://mirror.test/a0", b.files[Name0]); FakeWeb.Files["https://mirror.test/a0"].Certificate = certB.RawData; FakeWeb.Files["https://mirror.test/a0"].SystemTrusts = false; FakeWeb.Files[Base64U + "/" + Name0].RedirectTo = "https://mirror.test/a0"; }
+                Fresh64(); Serve64(b, systemTrusts: false); Mirror64();
+                var q3 = Check64(Opt64(pinA)); bool got3 = Get64(q3);
+                bool refusedAtTarget = !got3 && q3.Error != null && q3.Error.Contains($"'{Name0}': SSL CA certificate error — the server's key is {pinB}");
+                Fresh64(); Serve64(b, systemTrusts: false); Mirror64();
+                var q4 = Check64(Opt64(pinA, pinB)); bool got4 = Get64(q4);
+                Check(hashDown && unchanged && archiveDown && refusedAtTarget && got4,
+                      $"T14 with pins a request that ends away from https fails, not retried (RetryCount 3) — the hash: None · an archive: the download fails, nothing of it kept · without pins the same redirect is followed as before · https to https is checked at its target: refused with the target's key unless it is pinned too ({hashDown} '{r.Error}' · {unchanged} · {archiveDown} '{q2.Error}' · {refusedAtTarget} · {got4})");
+            }
+
+            // ── T15 (IMP021 Plan-B): with pins a request a redirect takes off https fails whatever its result — not retried, nothing of it kept ──
+            {
+                var part21 = System.IO.Path.Combine(cache64, "Main", Name0 + ".part");
+                const string Pin21 = ", which is not https — the certificate pins cannot hold";
+
+                // B1: the hash, redirected to http where it is missing
+                Fresh64(); var b21 = Build64(); Serve64(b21, systemTrusts: false);
+                FakeWeb.Files[Base64U + "/archives.hash"].RedirectTo = "http://plain.test/gone.hash";
+                var o21 = Opt64(pinA); o21.RetryCount = 3;
+                var r21 = Check64(o21);
+                bool b1 = r21.Source == ContentRemoteSource.None && r21.Error == "archives.hash: HTTP/1.1 404 Not Found — redirected to 'http://plain.test/gone.hash'" + Pin21 && FakeWeb.Count(Base64U + "/archives.hash") == 1;
+                Check(b1, $"T15 B1 with pins the hash redirected to http and missing there is None in both words, not retried (RetryCount 3) ({r21.Source} '{r21.Error}' · requests {FakeWeb.Count(Base64U + "/archives.hash")})");
+
+                // B2: an archive, redirected to http and cut in its body
+                Fresh64(); Serve64(b21, systemTrusts: false);
+                var cut21 = FakeWeb.Serve("http://plain.test/a0", b21.files[Name0]); cut21.CutAfter = 700; cut21.CutTimes = 9;
+                FakeWeb.Files[Base64U + "/" + Name0].RedirectTo = "http://plain.test/a0";
+                var o22 = Opt64(pinA); o22.RetryCount = 3;
+                var q22 = Check64(o22); bool got22 = Get64(q22);
+                bool b2 = q22.Source == ContentRemoteSource.Remote && !got22 && q22.Error != null && q22.Error.Contains($"'{Name0}': ") && q22.Error.Contains("redirected to 'http://plain.test/a0'" + Pin21)
+                          && !System.IO.File.Exists(part21) && FakeWeb.Count(Base64U + "/" + Name0) == 1;
+                Check(b2, $"T15 B2 with pins an archive redirected to http and cut fails the download, not retried (RetryCount 3), its .part gone ({got22} '{q22.Error}' · .part {System.IO.File.Exists(part21)} · requests {FakeWeb.Count(Base64U + "/" + Name0)})");
+
+                // B4: a failure that stays on https is retried as before — the hash at an https target that is missing · an archive cut at a pinned mirror resumes
+                Fresh64(); Serve64(b21, systemTrusts: false);
+                FakeWeb.Files[Base64U + "/archives.hash"].RedirectTo = "https://pinned.test/gone.hash";
+                var o24 = Opt64(pinA); o24.RetryCount = 3;
+                var r24 = Check64(o24);
+                int hashGets24 = FakeWeb.Count(Base64U + "/archives.hash");
+                bool b4hash = r24.Source == ContentRemoteSource.None && r24.Error == "archives.hash: HTTP/1.1 404 Not Found" && hashGets24 == 4;
+                Fresh64(); Serve64(b21, systemTrusts: false);
+                var m24 = FakeWeb.Serve("https://mirror.test/a0", b21.files[Name0]); m24.Certificate = certB.RawData; m24.SystemTrusts = false; m24.CutAfter = 700;
+                FakeWeb.Files[Base64U + "/" + Name0].RedirectTo = "https://mirror.test/a0";
+                var o25 = Opt64(pinA, pinB); o25.RetryCount = 3;
+                var q25 = Check64(o25); bool got25 = Get64(q25);
+                bool b4archive = got25 && q25.Error == null && FakeWeb.Count(Base64U + "/" + Name0) == 2 && FakeWeb.CountContaining("range=bytes=700-") == 1;
+                Check(b4hash && b4archive, $"T15 B4 with pins a failure that stays on https is retried as before — the hash 404 at an https target 4 times · an archive cut at a pinned mirror resumes after its 700 bytes ({r24.Source} '{r24.Error}' · {hashGets24} · {got25} '{q25.Error}' · {FakeWeb.Count(Base64U + "/" + Name0)})");
+
+                // B5: a key the handler refuses keeps the .part a former https attempt left
+                Fresh64(); Serve64(b21, systemTrusts: false);
+                var m26 = FakeWeb.Serve("https://mirror.test/a0", b21.files[Name0]); m26.Certificate = certB.RawData; m26.SystemTrusts = false;
+                FakeWeb.Files[Base64U + "/" + Name0].RedirectTo = "https://mirror.test/a0";
+                var q26 = Check64(Opt64(pinA));
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(part21));
+                var prefix26 = new byte[500]; Array.Copy(b21.files[Name0], prefix26, 500); System.IO.File.WriteAllBytes(part21, prefix26);
+                bool got26 = Get64(q26);
+                bool b5 = !got26 && q26.Error != null && q26.Error.Contains("the server's key is " + pinB) && System.IO.File.Exists(part21) && System.IO.File.ReadAllBytes(part21).AsSpan().SequenceEqual(prefix26);
+                Check(b5, $"T15 B5 with pins a key the handler refuses keeps the .part a former attempt left — no byte came after it ({got26} '{q26.Error}' · .part {(System.IO.File.Exists(part21) ? new System.IO.FileInfo(part21).Length : -1)})");
+
+                // B6: an archive redirected to http is cut while its body comes — not received whole over plain http
+                Fresh64(); var one27 = Build64(1); Serve64(one27, systemTrusts: false);
+                var slow27 = FakeWeb.Serve("http://plain.test/a0", one27.files[Name0]); slow27.BytesPerFrame = 100;
+                FakeWeb.Files[Base64U + "/" + Name0].RedirectTo = "http://plain.test/a0";
+                var q27 = Check64(Opt64(pinA)); long sent27 = FakeWeb.SentBytes; bool got27 = Get64(q27); sent27 = FakeWeb.SentBytes - sent27;
+                bool b6 = !got27 && sent27 < b21.files[Name0].Length && q27.Error != null && q27.Error.Contains($"'{Name0}': redirected to 'http://plain.test/a0'" + Pin21) && !q27.Error.Contains("Request aborted")
+                          && !System.IO.File.Exists(part21) && FakeWeb.Count(Base64U + "/" + Name0) == 1;
+                Check(b6, $"T15 B6 with pins an archive redirected to http is cut while it comes — {sent27} of {b21.files[Name0].Length} bytes over plain http · the error is the redirect's, not the abort's ({got27} '{q27.Error}' · .part {System.IO.File.Exists(part21)})");
+
+                // B9: the cut ends late and a short Timeout counts a stall meanwhile — the error is still the redirect's
+                Fresh64(); var one29 = Build64(1); Serve64(one29, systemTrusts: false);
+                var slow29 = FakeWeb.Serve("http://plain.test/a0", one29.files[Name0]); slow29.BytesPerFrame = 100;
+                FakeWeb.Files[Base64U + "/" + Name0].RedirectTo = "http://plain.test/a0";
+                var o29 = Opt64(pinA); o29.Timeout = 1; o29.RetryCount = 3;
+                var q29 = Check64(o29); FakeWeb.SecondsPerFrame = 0.1; FakeWeb.AbortFrames = 30;
+                long sent29 = FakeWeb.SentBytes; bool got29 = Get64(q29); sent29 = FakeWeb.SentBytes - sent29;
+                bool b9 = !got29 && sent29 < one29.files[Name0].Length && q29.Error != null && q29.Error.Contains($"'{Name0}': redirected to 'http://plain.test/a0'" + Pin21) && !q29.Error.Contains("Request timeout")
+                          && FakeWeb.Count(Base64U + "/" + Name0) == 1;
+                Check(b9, $"T15 B9 with pins a cut whose abort ends 30 frames later, Timeout 1 s at 0.1 s a frame — the error is the redirect's, not the stall's, and not retried ({got29} · {sent29} bytes · '{q29.Error}' · requests {FakeWeb.Count(Base64U + "/" + Name0)})");
+
+                // B8: https to http and back to https — the last address is https: it is not cut on the way
+                Fresh64(); Serve64(b21, systemTrusts: false);
+                FakeWeb.Serve("http://plain.test/bounce", new byte[0]).RedirectTo = Base64U + "/again.archive";
+                var again28 = FakeWeb.Serve(Base64U + "/again.archive", b21.files[Name0]); again28.SystemTrusts = false;
+                FakeWeb.Files[Base64U + "/" + Name0].RedirectTo = "http://plain.test/bounce";
+                var q28 = Check64(Opt64(pinA)); bool got28 = Get64(q28);
+                Check(got28 && q28.Error == null, $"T15 B8 with pins a redirect through http back to https is judged by its last address, as when it ends: received ({got28} '{q28.Error}')");
+            }
+
+            certA.Dispose(); certB.Dispose();
+            if (System.IO.Directory.Exists(root64)) System.IO.Directory.Delete(root64, true);
+            FakeWeb.Reset();
+        }
+
         Check(FakeEngine.AsyncVoidExceptions.Count == 0, $"no exception escaped an async void method — StartLoad · StartResourcesLoad ({FakeEngine.AsyncVoidExceptions.Count}{(FakeEngine.AsyncVoidExceptions.Count > 0 ? ": " + FakeEngine.AsyncVoidExceptions[0].GetType().Name + " " + FakeEngine.AsyncVoidExceptions[0].Message : "")})");
 
         Console.WriteLine(fails == 0 ? "\nALL PASS" : $"\n{fails} FAIL");
     }
+}
+
+/// <summary>IMP020 T7: a handler of the user's own — accepts every certificate.</summary>
+sealed class Accept64 : UnityEngine.Networking.CertificateHandler
+{
+    protected override bool ValidateCertificate(byte[] certificateData) => true;
 }

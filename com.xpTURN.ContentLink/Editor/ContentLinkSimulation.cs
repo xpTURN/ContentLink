@@ -105,6 +105,7 @@ namespace xpTURN.ContentLink.Editor
             ContentService.RefFallback = OverlayNameFor;
             ContentService.ResourcesFallback = ContentLinkEditorUtility.PlayerResources;   // a res: load in the editor — Edit Mode too — gives what a player's Resources holds
             ContentRemote.ProfileFallback = SimulatedOutputOf;
+            ContentRemote.BuiltInFallback = BuiltInOutputOf;
             ContentArchives.EditorTarget = () => EditorUserBuildSettings.activeBuildTarget.ToString();   // built content is checked against what the editor loads
             EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;
             EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
@@ -160,6 +161,17 @@ namespace xpTURN.ContentLink.Editor
             var profile = ContentBuildSettings.instance.Find(profileName);
             if (profile == null || string.IsNullOrEmpty(profile.OutputPath)) return null;
             return MatchProfile(profile.OutputPath) != null ? profile.OutputPath : null;
+        }
+
+        /// <summary>
+        /// The built-in seam: in the editor there is no player's StreamingAssets/ContentLink, so a profile the player build ships is
+        /// found in its output folder — what the simulation serves when it is on, the build itself when it is off. Null for any other
+        /// profile, so its download is not mistaken for a copy. Answers in Edit Mode too.
+        /// </summary>
+        static string BuiltInOutputOf(string profileName)
+        {
+            var profile = ContentBuildSettings.instance.Find(profileName);
+            return profile != null && ContentBuildSettings.ShipsInPlayer(profile.Delivery) && !string.IsNullOrEmpty(profile.OutputPath) ? profile.OutputPath : null;
         }
 
         /// <summary>

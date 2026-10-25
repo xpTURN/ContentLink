@@ -15,6 +15,20 @@ namespace xpTURN.ContentLink.Tests
         public static string Dir(string name) => Path.Combine(Root, name);
     }
 
+    /// <summary>
+    /// The delivery profiles the tests ship and download (editor assembly: DeliveryTestContent builds them outside Assets/ and adds
+    /// them to the build settings for a run). Names only here: the runtime assemblies do not see the build settings.
+    /// </summary>
+    public static class DeliveryContent
+    {
+        public const string Hook = "xpTURN.ContentLink.Tests.Editor.DeliveryTestContent";
+        public const string Packed = "DlvPb";     // BuiltIn · Packed · TestContent/A
+        public const string Flat = "DlvNb";       // BuiltIn · None · TestContent/B
+        public const string Both = "DlvBr";       // BuiltInAndRemote · Packed · TestContent/D
+        public const string Remote = "DlvRr";     // Remote · Packed · TestDelivery/Y
+        public const string Engine = "DlvEg";     // Manual · Engine · TestContent/C
+    }
+
     public static class TestEnv
     {
         /// <summary>

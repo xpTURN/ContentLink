@@ -43,10 +43,16 @@ namespace xpTURN.ContentLink
         public int RedirectLimit = -1;
         /// <summary>A cached archive matches by name and size; true also checks its MD5 (reads every cached archive).</summary>
         public bool VerifyCachedFiles;
-        /// <summary>Called for every remote request before it is sent: headers, certificates.</summary>
+        /// <summary>Called for every remote request before it is sent, and before the request gets the pins' handler: headers, certificates.</summary>
         public Action<UnityWebRequest> WebRequestOverride;
         /// <summary>Called for every remote URL: signing, cache busting.</summary>
         public Func<string, string> TransformUrl;
+        /// <summary>
+        /// Null or empty: the system checks the server's certificate. Set: the keys the remote is trusted by — "sha256/" and the
+        /// base64 of the SHA-256 of a key's SubjectPublicKeyInfo, two while a key is replaced — instead of the system's check, so a
+        /// self-signed or private CA server works and expiry and host name are not checked. Every request must stay on https.
+        /// </summary>
+        public string[] CertificatePins;
     }
 
     /// <summary>
@@ -61,6 +67,12 @@ namespace xpTURN.ContentLink
 
         /// <summary>Set by the editor: the output folder of a profile the simulation serves from the project, or null.</summary>
         public static Func<string, string> ProfileFallback;
+
+        /// <summary>Set by the editor: the folder a profile the player build ships is found in while there is no player — its output — or null.</summary>
+        public static Func<string, string> BuiltInFallback;
+
+        /// <summary>The folder under StreamingAssets the player build ships a built-in profile in.</summary>
+        public const string BuiltInFolder = "ContentLink";
 
         public string Profile { get; }
         public string BaseUrl { get; }
@@ -112,6 +124,7 @@ namespace xpTURN.ContentLink
             public double StillSince;
             public int StillFrames;
             public bool TimedOut;
+            public bool Downgraded;        // with pins, its body came over plain http: cut while it came
             public bool Reconciled;        // the plan's share was matched to the .part its first start found
         }
 
@@ -145,6 +158,7 @@ namespace xpTURN.ContentLink
 
         readonly ContentRemoteOptions m_Options;
         readonly string m_Folder;   // CacheDirectory, full path
+        readonly byte[][] m_Pins;   // null: the system checks certificates
         readonly List<Job> m_Jobs = new();
         readonly List<Job> m_Active = new();
         readonly byte[] m_Buffer = new byte[64 * 1024];
@@ -154,11 +168,12 @@ namespace xpTURN.ContentLink
         bool m_Done, m_Ok, m_Called;
         string m_LastError;
 
-        ContentRemote(string profile, string baseUrl, ContentRemoteOptions options)
+        ContentRemote(string profile, string baseUrl, ContentRemoteOptions options, byte[][] pins)
         {
             Profile = profile;
             BaseUrl = baseUrl ?? "";
             m_Options = options;
+            m_Pins = pins;
             var root = string.IsNullOrEmpty(options.CacheRoot) ? Path.Combine(Application.persistentDataPath, "ContentLink") : options.CacheRoot;
             CacheDirectory = Path.Combine(root, profile);
             m_Folder = Path.GetFullPath(CacheDirectory);
@@ -169,6 +184,16 @@ namespace xpTURN.ContentLink
             CheckProfile(profile, remote: false);
             var root = string.IsNullOrEmpty(options?.CacheRoot) ? Path.Combine(Application.persistentDataPath, "ContentLink") : options.CacheRoot;
             return Path.Combine(root, profile);
+        }
+
+        /// <summary>
+        /// Where the player carries a profile its build ships (delivery BuiltIn or BuiltInAndRemote): StreamingAssets/ContentLink/&lt;profile&gt;.
+        /// In the editor, the profile's output folder — the simulation serves it, or it is registered or copied as it was built.
+        /// </summary>
+        public static string BuiltInDirectoryOf(string profile)
+        {
+            CheckProfile(profile, remote: false);
+            return BuiltInFallback?.Invoke(profile) ?? Path.Combine(Application.streamingAssetsPath, BuiltInFolder, profile);
         }
 
         static void CheckProfile(string profile, bool remote)
@@ -189,7 +214,10 @@ namespace xpTURN.ContentLink
         public static async Awaitable<ContentRemote> CheckAsync(string profile, string baseUrl, ContentRemoteOptions options = null, CancellationToken ct = default)
         {
             CheckProfile(profile, remote: true);
-            var remote = new ContentRemote(profile, baseUrl, options ?? new ContentRemoteOptions());
+            var pins = ContentCertificatePins.Parse(options?.CertificatePins);
+            if (pins != null && (baseUrl == null || !baseUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException($"[ContentLink] '{baseUrl}' is not https: certificate pins cannot hold over it.", nameof(baseUrl));
+            var remote = new ContentRemote(profile, baseUrl, options ?? new ContentRemoteOptions(), pins);
             var simulated = ProfileFallback?.Invoke(profile);
             if (simulated != null)
             {
@@ -217,6 +245,15 @@ namespace xpTURN.ContentLink
                     localHash = Md5Hex(bytes);
                     local = ContentArchives.ParseIndex(Encoding.UTF8.GetString(bytes), localPath);
                 }
+            }
+
+            string foreign = null;
+            if (local != null && local.Profile != Profile)   // a profile whose name differs only in case wrote this folder: its index is not this profile's cache
+            {
+                foreign = $"the cache folder '{CacheDirectory}' holds profile '{local.Profile}', not '{Profile}' (their names differ only in case)";
+                Debug.LogWarning($"[ContentLink] '{Profile}': {foreign} — it is not used as this profile's cache.");
+                local = null;
+                localHash = null;
             }
 
             byte[] builtInBytes = null;
@@ -277,7 +314,7 @@ namespace xpTURN.ContentLink
                 await Plan(target, targetBytes, download: true);
                 return;
             }
-            Error = error;
+            Error = foreign == null ? error : error == null ? foreign : error + "; " + foreign;
             if (local != null && ContentArchives.CheckCompatible(local, out _) && await IsComplete(local))
             {
                 Source = ContentRemoteSource.Cache;
@@ -391,6 +428,8 @@ namespace xpTURN.ContentLink
                         var job = m_Active[i];
                         if (!job.Op.isDone)
                         {
+                            if (m_Pins != null && !job.Downgraded && job.Request.downloadedBytes > 0 && !job.Request.url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                            { job.Downgraded = true; job.Request.Abort(); continue; }   // a redirect's own body is not counted (measured): these bytes are the last hop's, over plain http
                             if (m_Options.Timeout > 0)
                             {
                                 if (job.Request.downloadedBytes != job.LastBytes) { job.LastBytes = job.Request.downloadedBytes; job.StillSince = now; job.StillFrames = 0; }
@@ -479,9 +518,12 @@ namespace xpTURN.ContentLink
         {
             var r = job.Request;
             job.Request = null;
-            bool ok = r.result == UnityWebRequest.Result.Success;
+            bool success = r.result == UnityWebRequest.Result.Success;
+            bool downgraded = m_Pins != null && !r.url.StartsWith("https://", StringComparison.OrdinalIgnoreCase);   // a refused key ends on its https hop: not this
+            var pinned = PinError(r);
+            bool ok = success && pinned == null;
             bool rangeIgnored = job.Prefix > 0 && r.responseCode == 200;   // the whole body was appended to the prefix (measured) — finished or dropped
-            string error = job.TimedOut ? "Request timeout" : r.error;
+            string error = job.Downgraded ? null : job.TimedOut ? "Request timeout" : r.error;   // the package cut it: neither its abort nor a stall counted while the abort ends
             long got = (long)r.downloadedBytes;
             r.Dispose();
             var part = PartPath(job.Archive);
@@ -496,8 +538,9 @@ namespace xpTURN.ContentLink
             if (!ok)
             {
                 if (!rangeIgnored) m_DoneBytes += got;                    // kept in the .part: the next attempt resumes after them
-                m_LastError = $"'{job.Archive.File}': {error}";
-                if (job.Attempts < m_Options.RetryCount && (job.TimedOut || ShouldRetry(error))) { ++job.Attempts; return Outcome.Retry; }
+                if (downgraded) Delete(part);   // came over plain http, whole or cut: nothing of it is kept
+                m_LastError = Joined($"'{job.Archive.File}'", success ? null : error, pinned);
+                if (pinned == null && job.Attempts < m_Options.RetryCount && (job.TimedOut || ShouldRetry(error))) { ++job.Attempts; return Outcome.Retry; }
                 return Outcome.Failed;
             }
             m_DoneBytes += got;
@@ -644,7 +687,20 @@ namespace xpTURN.ContentLink
             if (noCache) request.SetRequestHeader("Cache-Control", "no-cache");
             if (m_Options.RedirectLimit >= 0 && m_Options.RedirectLimit <= 128) request.redirectLimit = m_Options.RedirectLimit;
             m_Options.WebRequestOverride?.Invoke(request);
+            if (m_Pins != null && request.certificateHandler == null) request.certificateHandler = new ContentCertificatePins(m_Pins);
         }
+
+        /// <summary>With pins: why a finished request is not trusted — the key its handler refused, or a redirect away from https (the engine follows one, measured). Null otherwise.</summary>
+        string PinError(UnityWebRequest request)
+        {
+            if (m_Pins == null) return null;
+            if (request.certificateHandler is ContentCertificatePins { Refused: string refused }) return refused;
+            if (!request.url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))   // whatever the result: a failed request's url is the last address too (measured)
+                return $"redirected to '{request.url}', which is not https — the certificate pins cannot hold";
+            return null;
+        }
+
+        static string Joined(string what, string error, string pinned) => pinned == null ? $"{what}: {error}" : error == null ? $"{what}: {pinned}" : $"{what}: {error} — {pinned}";
 
         /// <summary>A small remote file (the hash, the index) into memory, with the options' retries and stall timeout. Null = m_LastError says why.</summary>
         async Awaitable<byte[]> GetRemote(string file, CancellationToken ct)
@@ -654,16 +710,17 @@ namespace xpTURN.ContentLink
                 var request = new UnityWebRequest(Url(file), UnityWebRequest.kHttpVerbGET, new DownloadHandlerBuffer(), null);
                 Prepare(request, noCache: true);
                 bool timedOut = await Run(request, ct);
-                if (request.result == UnityWebRequest.Result.Success)
+                var pinned = PinError(request);
+                if (request.result == UnityWebRequest.Result.Success && pinned == null)
                 {
                     var data = request.downloadHandler.data;
                     request.Dispose();
                     return data;
                 }
-                string error = timedOut ? "Request timeout" : request.error;
+                string error = request.result == UnityWebRequest.Result.Success ? null : timedOut ? "Request timeout" : request.error;
                 request.Dispose();
-                m_LastError = $"{file}: {error}";
-                if (attempt >= m_Options.RetryCount || !(timedOut || ShouldRetry(error))) return null;
+                m_LastError = Joined(file, error, pinned);
+                if (pinned != null || attempt >= m_Options.RetryCount || !(timedOut || ShouldRetry(error))) return null;
             }
         }
 

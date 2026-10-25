@@ -56,7 +56,7 @@ public class ItemView : MonoBehaviour
 | **Pick** | Inspector fields that hold a name (`ContentLinkSprite icon;`) or a GUID (`ContentRef<Sprite>`), with drag & drop and a status color |
 | **Work** | In the editor, Play Mode loads straight from the project — nothing to build while you work |
 | **Build** | A build window with profiles, catalogs, compression and size-split archives; a command line for CI |
-| **Ship** | Inside the player (`StreamingAssets`), or downloaded from a CDN — only the archives that changed, resumed and MD5-checked |
+| **Ship** | Per profile: inside the player (the player build ships it), downloaded from a CDN — only the archives that changed, resumed and MD5-checked — or both |
 | **Load** | Sprites, prefabs, audio, any asset type, prefab instances and scenes — async or sync, by name |
 | **Release** | Automatic: every load belongs to a **scope** (a GameObject, a scene, the app, or one you create) and goes when it ends |
 | **Inspect** | A scope tree dump, live reference snapshots, and a warning naming any scope you forgot to end |
@@ -294,10 +294,10 @@ Profile "Main"                 source root Assets/Content
 Each profile builds one content directory, registered on its own. Use several when content ships or downloads
 separately — a base game and a DLC pack, or a [locale](#localized-content).
 
-| Profile | Source root | Output path | Archive |
-|---|---|---|---|
-| `Main` | `Assets/Content` | `Assets/StreamingAssets/MainContent` | `Packed` |
-| `Dlc1` | `Assets/Dlc1` | `Build/Content/Dlc1` | `Packed` |
+| Profile | Source root | Output path | Archive | Delivery |
+|---|---|---|---|---|
+| `Main` | `Assets/Content` | `Build/Content/Main` | `Packed` | `BuiltIn` |
+| `Dlc1` | `Assets/Dlc1` | `Build/Content/Dlc1` | `Packed` | `Remote` |
 
 To add one, type its name in **New profile** and press **Add**. A new profile starts with an output path of
 `Build/Content/<Name>`, `Packed` archives with LZ4 compression, and one catalog at
@@ -305,7 +305,15 @@ To add one, type its name in **New profile** and press **Add**. A new profile st
 
 - Keep source roots **side by side**, not one inside another.
 - An asset under one root that references an asset under another root carries a **copy** of it into its own
-  directory. Load shared assets by name instead of referencing them across roots.
+  directory, and so does every directory that uses a material, texture or shader from a shared folder: on disk and in
+  memory, once per directory. Load shared assets by name instead of referencing them across roots. A shader reached
+  only through materials cannot be loaded by name — every directory whose materials use it carries it, built-in
+  shaders too.
+- A build says what it shares with the last builds of the other profiles: its line in the console
+  (`[ContentLink] built …`) and the window's last build list the files another profile carries too, how big they are and
+  the assets they likely come from. An `Engine` archive cannot be read and is named as not compared.
+- Profile names must differ by more than case: a profile's name is its cache folder and its folder in the player, one
+  folder on most file systems.
 
 ## Building
 
@@ -318,6 +326,7 @@ To add one, type its name in **New profile** and press **Add**. A new profile st
 | **Name style** | See [Name style](#name-style) |
 | **Source root** | The folder to build (**…** picks one) |
 | **Output path** | Where to write the build (**…** picks one) — see [Where to put the output](#where-to-put-the-output) |
+| **Delivery** | Where the build goes: `Manual` · `BuiltIn` · `Remote` · `BuiltInAndRemote` — see [Delivery](#delivery-in-the-player-downloaded-or-both). The box under it says where, and how big the last build is |
 | **Target** | `NoTarget` builds for the active platform. Another value refuses to build on any other platform |
 | **Categories** | Sub-folders and their catalogs — see [Categories](#categories-several-catalogs-in-one-directory) |
 | **Archive** | `None` · `Engine` · `Packed` — see [Archive formats](#archive-formats) |
@@ -348,11 +357,48 @@ counts content before compression; with LZ4 the files on disk come out around ha
 
 | Output path | What happens |
 |---|---|
-| Under `Assets/StreamingAssets/` | The folder ships inside the player. Register `Application.streamingAssetsPath/<folder>` |
-| Outside `Assets/` (e.g. `Build/Content/Main`) | Not imported, not in the player — upload it to a server ([CDN](#downloading-content-from-a-cdn)) or copy it yourself |
+| Outside `Assets/` (e.g. `Build/Content/Main`) | Not imported. What reaches the player or the server is the profile's [delivery](#delivery-in-the-player-downloaded-or-both) |
+| Under `Assets/StreamingAssets/` | Delivery `Manual` only: the folder ships inside the player as it is, and every built file is imported. Register `Application.streamingAssetsPath/<folder>` |
 
 The output folder must be empty or hold a previous content build: a folder with anything else in it is left alone and
 the build fails. A build that fails before the engine runs leaves the previous output in place.
+
+### Delivery: in the player, downloaded, or both
+
+Each profile says where its build goes. The output path is only where the build is kept.
+
+| Delivery | In the player | On the server | Archive |
+|---|---|---|---|
+| `Manual` (the default) | as the output path says: under `Assets/StreamingAssets/` it ships | up to you | any |
+| `BuiltIn` | the player build ships it at `StreamingAssets/ContentLink/<profile>` | — | any |
+| `Remote` | not shipped | upload the output folder | `Packed` |
+| `BuiltInAndRemote` | shipped, as `BuiltIn` | upload it too | `Packed` |
+
+With any delivery but `Manual` the output path stays outside `Assets/`: the player build puts a built-in profile's
+output into the player itself — nothing is imported and nothing is copied into the project. At run time,
+`ContentRemote.BuiltInDirectoryOf(profile)` is the folder a built-in profile is shipped in; in the editor it is the
+profile's output folder, so the same code runs in Play Mode (served from the project with the
+[simulation](#editor-simulation) on, from the build with it off):
+
+```csharp
+await ContentService.RegisterPackedDirectoryAsync(ContentRemote.BuiltInDirectoryOf("Base"));   // BuiltIn, Packed
+// ContentService.RegisterDirectory(ContentRemote.BuiltInDirectoryOf("Base"));                // BuiltIn, None or Engine
+```
+
+A `BuiltInAndRemote` profile passes the same folder to the download as `BuiltInDirectory` — see
+[Downloading content from a CDN](#downloading-content-from-a-cdn).
+
+The player build:
+
+- ships the profiles' **last builds**: build the content before the player (in CI: `tools/build-content.sh`, then the
+  player build);
+- **fails** when a built-in profile has no build, was built before its delivery was set, holds another profile's build,
+  failed in a post-processor, was built with another archive mode, or was built for another platform or a newer
+  engine (a player for a platform the package does not list ships only content built for that very target) — the
+  message names the profile and what to do. In build scripts check `report.summary.result`;
+- fails when `Assets/StreamingAssets/ContentLink/<profile>` exists in the project: the player would merge it with the
+  build;
+- logs one line: what it ships, what stays on the server, what is manual.
 
 ### Example setups
 
@@ -360,27 +406,44 @@ the build fails. A build that fails before the engine runs leaves the previous o
 
 | Field | Value |
 |---|---|
-| Output path | `Assets/StreamingAssets/MainContent` |
+| Output path | `Build/Content/Main` |
+| Delivery | `BuiltIn` |
 | Archive | `None` (or `Packed` + `LZ4` for smaller files) |
 
 ```csharp
-var path = Path.Combine(Application.streamingAssetsPath, "MainContent");
+var path = ContentRemote.BuiltInDirectoryOf("Main");
 ContentService.RegisterDirectory(path);                      // Archive = None
 // await ContentService.RegisterPackedDirectoryAsync(path);  // Archive = Packed
 ```
+
+A project whose output path is under `Assets/StreamingAssets/` keeps working as it is: its delivery is `Manual`.
 
 **Downloaded from a CDN** — updates without a new app build:
 
 | Field | Value |
 |---|---|
 | Output path | `Build/Content/Main` |
+| Delivery | `Remote` |
 | Archive | `Packed`, Compression `LZ4`, Max archive MB `20` |
 
 Upload the output folder after each build, and download it at startup — see
 [Downloading content from a CDN](#downloading-content-from-a-cdn).
 
+**In the app, and updated from a CDN** — the first run works offline, later builds download only what changed:
+
+| Field | Value |
+|---|---|
+| Output path | `Build/Content/Main` |
+| Delivery | `BuiltInAndRemote` |
+| Archive | `Packed`, Compression `LZ4` |
+
+The player ships the build it was made with; upload each build as for `Remote`. At startup pass
+`ContentRemote.BuiltInDirectoryOf("Main")` as `BuiltInDirectory`: what the player ships is copied into the cache
+instead of downloaded, and it is the fallback offline.
+
 **A base game plus downloadable packs** — one profile for each, as in
-[Several profiles](#several-profiles-separate-content-directories).
+[Several profiles](#several-profiles-separate-content-directories): the base `BuiltIn` (or `BuiltInAndRemote`), each
+pack `Remote`. Keep what the packs share in the base and load it by name.
 
 ### Common build errors
 
@@ -394,6 +457,10 @@ Upload the output folder after each build, and download it at startup — see
 | `… asset(s) under '…' belong to no category` (warning) | Add a category for that folder — those assets were not built |
 | `'…' is a V1 sprite atlas under the source root` | Move the atlas to Sprite Atlas V2 — see [Good to know](#good-to-know) |
 | `profile is for … but the active build target is …` | Switch the platform, or set *Target* to `NoTarget` |
+| `delivery … needs the Packed archive` | Set *Archive* to `Packed`: downloads handle packed directories only |
+| `output path '…' is inside Assets/ but delivery is …` | Move *Output path* outside `Assets/` (or set *Delivery* to `Manual`) |
+| `'Assets/StreamingAssets/ContentLink/…' exists in the project` | Remove or rename that folder |
+| `profile name '…' differs from profile '…' only in case or Unicode form` | Rename one of the two profiles |
 
 ### Building from the command line
 
@@ -618,7 +685,7 @@ short cache time on the CDN.
 ```csharp
 var options = new ContentRemoteOptions
 {
-    BuiltInDirectory = Path.Combine(Application.streamingAssetsPath, "MainContent"),   // optional: a copy the app ships
+    BuiltInDirectory = ContentRemote.BuiltInDirectoryOf("Main"),   // optional: delivery BuiltInAndRemote ships a copy
     RetryCount = 3,
     Timeout = 30,
 };
@@ -646,15 +713,49 @@ else
 - A download while the folder is registered is safe; it takes effect the next time the folder is registered.
 - In the editor with the simulation on, the check answers from the project without any request. Turn the simulation
   off to try real downloads.
+- A cache folder that holds another profile's build — two profile names that differ only in case share one folder on
+  most file systems — is not used as this profile's cache: the check downloads anew, or, offline, reports it in
+  `remote.Error` instead of falling back to it.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `CacheRoot` | `persistentDataPath/ContentLink` | where caches go: `<CacheRoot>/<profile>` |
-| `BuiltInDirectory` | none | a packed build shipped with the app |
+| `BuiltInDirectory` | none | a packed build shipped with the app — `ContentRemote.BuiltInDirectoryOf(profile)` for delivery `BuiltInAndRemote` |
 | `Timeout` | `0` (none) | seconds without a new byte before a request is retried |
 | `RetryCount` | `0` | retries per request |
 | `VerifyCachedFiles` | `false` | also check the MD5 of files already cached |
 | `WebRequestOverride`, `TransformUrl` | none | adjust every request (headers) or URL (signing) |
+| `CertificatePins` | none | trust the server by its key instead of the system's check — see below |
+
+**A server with a private or self-signed certificate.** The system checks the server's certificate, so a self-signed
+server, or one signed by a CA the device does not trust, is refused (`remote.Error` names `SSL CA certificate error`).
+Install the CA in the device's trust store — a CA in the macOS keychain is trusted with no code — or pin the server's
+key:
+
+```csharp
+options.CertificatePins = new[]
+{
+    "sha256/<base64 of the SHA-256 of the server's key>",
+    "sha256/<the next key, while the server's key is replaced>",
+};
+```
+
+A pin is `sha256/` followed by the output of this line (it prints the base64 alone):
+
+```sh
+openssl s_client -connect cdn.internal.example:443 -servername cdn.internal.example </dev/null 2>/dev/null \
+  | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl enc -base64
+```
+
+- Pins replace the system's check: a server whose key is pinned is accepted, and expiry and host name are not
+  checked. `remote.Error` names the pin of a key that was refused.
+- Pin every host a redirect leads to. With pins the base URL must be `https`, and a request a redirect takes off
+  `https` fails.
+- A handler set in `WebRequestOverride` takes the place of the pins. Give every request a new one — the engine
+  disposes a request's handler with it.
+- Checked on macOS players (Mono and IL2CPP). Unity documents certificate handlers on Android and iOS too — on iOS,
+  tvOS and visionOS only with arbitrary loads enabled — and not on WebGL; those are not verified.
+- A player logs `Curl error 60 …` as an error for every certificate it refuses, pinned or not.
 
 ## Localized content
 
@@ -767,6 +868,9 @@ keeps its GUID).
 - **Don't stop Play Mode while a content scene is still loading** — the 6000.6 editor can crash in that case, with or
   without ContentLink.
 - **In the editor `Resources.UnloadAsset` unloads nothing.** Check the release of `res:` assets in a player.
+- **Android, not verified on a device.** A built-in `Packed` profile is read from the player's StreamingAssets with file
+  APIs, which do not reach inside the APK. Prefer `BuiltInAndRemote` there: its copy into the cache reads the shipped
+  build with `UnityWebRequest`.
 
 ## License
 

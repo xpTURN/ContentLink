@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEditor;
 using CatalogEntry = xpTURN.ContentLink.Editor.ContentBuildSettings.CatalogEntry;
 using Profile = xpTURN.ContentLink.Editor.ContentBuildSettings.Profile;
+using DeliveryMode = xpTURN.ContentLink.Editor.ContentBuildSettings.DeliveryMode;
 
 namespace xpTURN.ContentLink.Editor
 {
@@ -55,6 +56,7 @@ namespace xpTURN.ContentLink.Editor
             name = name?.Trim() ?? "";
             if (name.Length == 0) return "profile name is empty";
             if (Settings.Find(name) != null) return $"profile '{name}' exists already";
+            if (Settings.FindAlike(name) is Profile alike) return $"profile '{alike.Name}' exists already (only the case or the Unicode form differs)";
             Record("Add build profile");
             var added = Settings.Add(name);
             if (ContentLinkEditorUtility.DiskPath(added.SourceRoot) is string root) added.SourceRoot = root;   // the default root, as the project spells it
@@ -104,6 +106,7 @@ namespace xpTURN.ContentLink.Editor
             if (newName == p.Name) return null;
             if (newName.Length == 0) return "profile name is empty";
             if (Settings.Find(newName) != null) return $"profile '{newName}' exists already";
+            if (Settings.FindAlike(newName) is Profile alike && !ReferenceEquals(alike, p)) return $"profile '{alike.Name}' exists already (only the case or the Unicode form differs)";
             Record("Rename build profile");
             bool wasActive = SelectedIsActive;
             p.Name = newName;
@@ -307,6 +310,40 @@ namespace xpTURN.ContentLink.Editor
 
         public ContentBuildResult LastResult { get; private set; }
 
+        // ───────────── delivery ─────────────
+
+        int m_SizeRevision = -1, m_SizeFocus = -1, m_Focus;
+        readonly Dictionary<string, long> m_Sizes = new();
+
+        /// <summary>The window regained focus: a build in another process (the command line) may have changed the outputs.</summary>
+        public void Focused() => ++m_Focus;
+
+        /// <summary>The bytes in the profile's output folder, or -1 when it has no build. Counted again after an edit, a build or a focus.</summary>
+        public long OutputBytes(Profile p)
+        {
+            if (p == null || string.IsNullOrEmpty(p.OutputPath)) return -1;
+            if (m_SizeRevision != ContentBuildSettings.Revision || m_SizeFocus != m_Focus) { m_Sizes.Clear(); m_SizeRevision = ContentBuildSettings.Revision; m_SizeFocus = m_Focus; }
+            if (m_Sizes.TryGetValue(p.OutputPath, out var known)) return known;
+            return m_Sizes[p.OutputPath] = ContentPlayerBuild.Bytes(p.OutputPath);
+        }
+
+        /// <summary>Where the selected profile's build goes, in one sentence for the window's info box.</summary>
+        public string DeliveryStatus(Profile p)
+        {
+            if (p == null) return "";
+            if (p.Delivery == DeliveryMode.Manual) return "Manual: the output path decides — under Assets/StreamingAssets the player carries it";   // the size says nothing here: not counted
+            long bytes = OutputBytes(p);
+            string size = bytes < 0 ? "no build yet" : $"last build {bytes / (1024.0 * 1024.0):F1} MB";
+            string place = $"StreamingAssets/{ContentBuildSettings.PlayerFolder}/{p.Name}";
+            switch (p.Delivery)
+            {
+                case DeliveryMode.BuiltIn: return $"Built in: the player build ships it at {place} · {size}";
+                case DeliveryMode.Remote: return $"Remote: the player does not carry it — upload the output folder to the server · {size}";
+                case DeliveryMode.BuiltInAndRemote: return $"Built in and remote: the player build ships it at {place} and the output folder goes to the server too · {size}";
+                default: return "";
+            }
+        }
+
         /// <summary>Builds the selected profile through the runner. A first build sets catalog references — the window saves those, the CLI never does.</summary>
         public ContentBuildResult Build(bool showProgress = true)
         {
@@ -314,6 +351,7 @@ namespace xpTURN.ContentLink.Editor
             if (p == null) return null;
             int revision = ContentBuildSettings.Revision;
             LastResult = ContentBuildRunner.Build(p, showProgress);
+            m_Sizes.Clear();   // the output changed: counted again
             if (ContentBuildSettings.Revision != revision) Settings.SaveSettings();
             return LastResult;
         }
@@ -322,6 +360,7 @@ namespace xpTURN.ContentLink.Editor
         {
             int revision = ContentBuildSettings.Revision;
             var results = ContentBuildRunner.BuildAll(showProgress);
+            m_Sizes.Clear();
             if (results.Count > 0) LastResult = results[results.Count - 1];
             if (ContentBuildSettings.Revision != revision) Settings.SaveSettings();
             return results;
@@ -343,7 +382,7 @@ namespace xpTURN.ContentLink.Editor
         public struct LastBuild
         {
             public bool Exists, Ok;
-            public string Profile, Output, Target, Errors, Time;
+            public string Profile, Output, Target, Errors, Time, Shares;
             public int Files;
             public float Milliseconds;
         }
@@ -363,6 +402,7 @@ namespace xpTURN.ContentLink.Editor
                 Milliseconds = SessionState.GetFloat(k + ".ms", 0f),
                 Errors = SessionState.GetString(k + ".errors", ""),
                 Time = SessionState.GetString(k + ".time", ""),
+                Shares = SessionState.GetString(k + ".shares", ""),
             };
         }
 

@@ -153,7 +153,7 @@ namespace xpTURN.ContentLink.Tests
         static bool Posix => Application.platform == RuntimePlatform.OSXEditor || Application.platform == RuntimePlatform.OSXPlayer
                              || Application.platform == RuntimePlatform.LinuxEditor || Application.platform == RuntimePlatform.LinuxPlayer;
 
-        static ContentArchives.Archive Biggest(ContentArchives.Index index)
+        internal static ContentArchives.Archive Biggest(ContentArchives.Index index)
         {
             var biggest = index.Archives[0];
             foreach (var a in index.Archives) if (a.Bytes > biggest.Bytes) biggest = a;

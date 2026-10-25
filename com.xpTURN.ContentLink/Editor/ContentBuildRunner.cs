@@ -55,6 +55,7 @@ namespace xpTURN.ContentLink.Editor
                 results.Add(result);
                 if (!result.Succeeded) break;
             }
+            if (ContentDependencyReport.Summary(results) is string duplicates) Debug.Log(duplicates);
             return results;
         }
 
@@ -68,6 +69,7 @@ namespace xpTURN.ContentLink.Editor
                 OutputPath = profile?.OutputPath ?? "",
             };
             bool touched = false;   // the output folder was cleared or written: an imported output then needs a refresh
+            bool stamped = false;   // this build wrote the stamp: a failure after it takes it away
             try
             {
                 Progress(showProgress, "validating", 0f);
@@ -95,6 +97,7 @@ namespace xpTURN.ContentLink.Editor
                 Progress(showProgress, "collecting", 0.8f);
                 Collect(result, profile, catalogPaths);
                 if (!CheckLoadTargets(result.Manifest, profile.SourceRoot, catalogPaths, result.Errors)) return Fail(result, null);   // before packing: a refused build is not packed
+                ContentDependencyReport.Compare(profile, result, ContentBuildSettings.instance.Profiles);   // before packing: a packed build's files are still loose
 
                 if (profile.Archive == ContentBuildSettings.ArchiveMode.Packed)
                 {
@@ -102,14 +105,34 @@ namespace xpTURN.ContentLink.Editor
                     if (!ContentArchivePacker.Pack(result, profile, result.Errors)) return Fail(result, null);
                 }
 
+                if (profile.Delivery != ContentBuildSettings.DeliveryMode.Manual)   // what the player build checks before it ships the folder
+                {
+                    new ContentBuildStamp
+                    {
+                        Profile = profile.Name,
+                        Target = result.Target.ToString(),
+                        UnityVersion = Application.unityVersion,
+                        TypeTrees = !profile.DisableWriteTypeTree,
+                        CatalogLayout = ContentCatalog.Layout,
+                        ContentVersion = ContentBuildSettings.EffectiveContentVersion,
+                        Archive = profile.Archive.ToString(),
+                        BuiltAt = DateTime.UtcNow.ToString("o"),
+                    }.Write(profile.OutputPath);
+                    stamped = true;
+                    var files = new List<string>(result.Files) { ContentBuildStamp.FileName };
+                    files.Sort(StringComparer.Ordinal);
+                    result.Files = files.ToArray();
+                }
+
                 Progress(showProgress, "post-processing", 0.95f);
                 result.Succeeded = true;   // what the post-processors see; one of them failing turns it back
-                if (!RunPostProcessors(profile, result)) return Fail(result, null);
+                if (!RunPostProcessors(profile, result)) { if (stamped) DropStamp(profile, result); return Fail(result, null); }
                 return result;
             }
             catch (Exception e)
             {
                 result.Errors.Add($"{e.GetType().Name}: {e.Message}");   // a stage that throws is a failed build with a reason, for every entry point
+                if (stamped) DropStamp(profile, result);
                 return Fail(result, null);
             }
             finally
@@ -520,6 +543,15 @@ namespace xpTURN.ContentLink.Editor
             result.Loadables.Sort((a, b) => { int c = string.CompareOrdinal(a.Catalog, b.Catalog); return c != 0 ? c : string.CompareOrdinal(a.Name, b.Name); });
         }
 
+        /// <summary>A build that failed after it wrote its stamp loses it: the player build ships only builds that succeeded.</summary>
+        static void DropStamp(Profile profile, ContentBuildResult result)
+        {
+            var path = Path.Combine(profile.OutputPath, ContentBuildStamp.FileName);
+            try { if (File.Exists(path)) File.Delete(path); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { result.Errors.Add($"'{path}' could not be removed after the failed build: {e.Message} — delete it before a player build"); }
+            result.Files = Array.FindAll(result.Files, f => f != ContentBuildStamp.FileName);
+        }
+
         static ContentBuildResult Fail(ContentBuildResult result, List<string> errors)
         {
             if (errors != null) result.Errors.AddRange(errors);
@@ -543,13 +575,14 @@ namespace xpTURN.ContentLink.Editor
             SessionState.SetFloat(SessionKey + ".ms", (float)r.Milliseconds);
             SessionState.SetString(SessionKey + ".errors", string.Join("\n", r.Errors));
             SessionState.SetString(SessionKey + ".time", DateTime.Now.ToString("s"));
+            SessionState.SetString(SessionKey + ".shares", ContentDependencyReport.Shares(r));
         }
 
         static void Summary(ContentBuildResult r, Profile profile)
         {
             var mode = profile == null ? "?" : profile.Archive == ContentBuildSettings.ArchiveMode.Engine ? "Engine — load targets not checked: the manifest is inside the archive" : profile.Archive.ToString();
             if (r.Succeeded)
-                Debug.Log($"[ContentLink] built '{r.ProfileName}' → {r.OutputPath} ({r.Files.Length} files, {r.Archives.Length} archives, {r.BuiltNames.Count} names, {r.Milliseconds:F0} ms, target {r.Target}, {mode})");
+                Debug.Log($"[ContentLink] built '{r.ProfileName}' → {r.OutputPath} ({r.Files.Length} files, {r.Archives.Length} archives, {r.BuiltNames.Count} names, {r.Milliseconds:F0} ms, target {r.Target}, {mode}){ContentDependencyReport.Line(r)}");
             else
                 Debug.LogError($"[ContentLink] build of '{r.ProfileName}' failed ({r.Milliseconds:F0} ms, target {r.Target}):\n  " + string.Join("\n  ", r.Errors));
         }

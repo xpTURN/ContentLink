@@ -176,11 +176,26 @@ namespace xpTURN.ContentLink
         /// without type trees the exact engine and catalog layout (another layout crashes the player); with type trees
         /// nothing built by a newer engine than this one. <paramref name="reason"/> says why not.
         /// </summary>
-        public static bool CheckCompatible(Index index, out string reason)
+        public static bool CheckCompatible(Index index, out string reason) => CheckCompatible(index, null, null, out reason);
+
+        /// <summary>
+        /// The same rules for a player that is still to be built: <paramref name="player"/> is its build target and <paramref name="loads"/> the
+        /// targets it loads (null = not checked), instead of this editor's target or this player's platform. The engine rules use this
+        /// editor's version — the version of the player it builds. <paramref name="player"/> null = this editor or this player, as above.
+        /// </summary>
+        public static bool CheckCompatible(Index index, string player, string[] loads, out string reason)
         {
             reason = null;
-            var editor = EditorTarget?.Invoke();
-            if (editor != null)
+            var editor = player == null ? EditorTarget?.Invoke() : null;
+            if (player != null)
+            {
+                if (loads != null && Array.IndexOf(loads, index.Target) < 0)
+                {
+                    reason = $"it was built for {index.Target}, but the player is built for {player}";
+                    return false;
+                }
+            }
+            else if (editor != null)
             {
                 if (!string.Equals(index.Target, editor, StringComparison.Ordinal))
                 {

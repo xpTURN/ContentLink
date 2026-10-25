@@ -54,7 +54,7 @@ public class ItemView : MonoBehaviour
 | **选取** | 持有名称（`ContentLinkSprite icon;`）或 GUID（`ContentRef<Sprite>`）的 Inspector 字段 —— 支持拖放，并以颜色显示状态 |
 | **工作** | 在编辑器中，Play Mode 直接从工程加载 —— 工作时无需构建 |
 | **构建** | 管理配置档、目录表、压缩和按大小分割归档的构建窗口，以及供 CI 使用的命令行 |
-| **发布** | 放进播放器（`StreamingAssets`），或从 CDN 下载 —— 只下载变化的归档，支持断点续传和 MD5 校验 |
+| **发布** | 按配置文件：放进播放器（由播放器构建打包），从 CDN 下载 —— 只下载变化的归档，支持断点续传和 MD5 校验 —— 或两者兼有 |
 | **加载** | 精灵、预制体、音频、任意资源类型、预制体实例和场景 —— 异步或同步，按名称 |
 | **释放** | 自动：每次加载都属于一个 **作用域**（GameObject、场景、应用，或你自己创建的），作用域结束时随之释放 |
 | **检查** | 作用域树转储、存活引用快照，以及点名提示忘记结束的作用域的警告 |
@@ -282,18 +282,23 @@ public class ItemView : MonoBehaviour
 每个配置档构建一个内容目录，各自单独注册。当内容要分开发布或下载时使用多个 —— 本体和 DLC 包，或者一个
 [区域设置](#本地化内容)。
 
-| 配置档 | 源根目录 | 输出路径 | Archive |
-|---|---|---|---|
-| `Main` | `Assets/Content` | `Assets/StreamingAssets/MainContent` | `Packed` |
-| `Dlc1` | `Assets/Dlc1` | `Build/Content/Dlc1` | `Packed` |
+| 配置档 | 源根目录 | 输出路径 | Archive | Delivery |
+|---|---|---|---|---|
+| `Main` | `Assets/Content` | `Build/Content/Main` | `Packed` | `BuiltIn` |
+| `Dlc1` | `Assets/Dlc1` | `Build/Content/Dlc1` | `Packed` | `Remote` |
 
 要添加一个，在 **New profile** 中输入名称并按 **Add**。新配置档的初始设置是：输出路径 `Build/Content/<名称>`、LZ4 压缩的
 `Packed` 归档，以及位于 `Assets/ContentCatalogs/<名称>.asset` 的一个目录表。**Set active** 选择 *Window > ContentLink*
 菜单项要构建的配置档。
 
 - 源根目录要 **并列** 放置，不要互相嵌套。
-- 一个根目录下的资源引用另一个根目录下的资源时，会把它的 **副本** 带进自己的目录。共享的资源请按名称加载，不要跨根目录
-  引用。
+- 一个根目录下的资源引用另一个根目录下的资源时，会把它的 **副本** 带进自己的目录；使用共享文件夹中材质、纹理、着色器的
+  目录也各带一份 —— 磁盘上和内存中都是每个目录一份。共享的资源请按名称加载，不要跨根目录引用。只经由材质才用到的
+  着色器无法按名称加载，使用该材质的每个目录都会带上它（内置着色器也一样）。
+- 构建会告诉你它与其他配置档的上一次构建共有什么：控制台中该构建的那一行（`[ContentLink] built …`）和窗口的“上次构建”
+  会列出其他配置档也带着的文件、它们的大小以及可能来自的资源。`Engine` 归档无法读取其内容，只以“未比较”列出名称。
+- 配置档名称不能只在大小写上不同：名称就是它的缓存文件夹，也是播放器中的文件夹，而在大多数文件系统上，只差大小写的
+  两个名称是同一个文件夹。
 
 ## 构建
 
@@ -306,6 +311,7 @@ public class ItemView : MonoBehaviour
 | **Name style** | 见 [名称风格](#名称风格) |
 | **Source root** | 要构建的文件夹（用 **…** 选择） |
 | **Output path** | 构建写到哪里（用 **…** 选择）—— 见 [输出放在哪里](#输出放在哪里) |
+| **Delivery** | 构建去往哪里：`Manual` · `BuiltIn` · `Remote` · `BuiltInAndRemote` —— 见 [交付方式](#交付方式delivery)。下方的框显示去处和上次构建的大小 |
 | **Target** | `NoTarget` 为当前激活的平台构建。其他值则在其他平台上拒绝构建 |
 | **Categories** | 子文件夹及其目录表 —— 见 [类别](#类别一个目录中的多个目录表) |
 | **Archive** | `None`、`Engine`、`Packed` —— 见 [归档格式](#归档格式) |
@@ -335,11 +341,42 @@ public class ItemView : MonoBehaviour
 
 | 输出路径 | 会怎样 |
 |---|---|
-| `Assets/StreamingAssets/` 之下 | 文件夹随播放器发布。注册 `Application.streamingAssetsPath/<文件夹>` |
-| `Assets/` 之外（例如 `Build/Content/Main`） | 不会被导入，也不在播放器中 —— 上传到服务器（[CDN](#从-cdn-下载内容)）或自行复制 |
+| `Assets/` 之外（例如 `Build/Content/Main`） | 不会被导入。进入播放器或服务器的内容由配置档的 [交付方式](#交付方式delivery) 决定 |
+| `Assets/StreamingAssets/` 之下 | 仅限交付方式 `Manual`：文件夹原样随播放器发布，构建出的文件全部被导入。注册 `Application.streamingAssetsPath/<文件夹>` |
 
 输出文件夹必须是空的，或者是上一次的内容构建：装有其他东西的文件夹不会被动，构建失败。在引擎运行之前失败的构建会保留
 之前的输出。
+
+### 交付方式（Delivery）
+
+每个配置档决定自己的构建去往哪里。输出路径只是存放构建的地方。
+
+| Delivery | 播放器中 | 服务器上 | Archive |
+|---|---|---|---|
+| `Manual`（默认） | 按输出路径：在 `Assets/StreamingAssets/` 之下就随播放器发布 | 自行处理 | 任意 |
+| `BuiltIn` | 播放器构建把它放到 `StreamingAssets/ContentLink/<配置档>` | —— | 任意 |
+| `Remote` | 不放入 | 上传输出文件夹 | `Packed` |
+| `BuiltInAndRemote` | 与 `BuiltIn` 一样放入 | 也上传 | `Packed` |
+
+交付方式不是 `Manual` 时，输出路径放在 `Assets/` 之外：播放器构建会把内置配置档的输出直接放进播放器 —— 既不会导入，也不会
+复制到工程里。运行时，`ContentRemote.BuiltInDirectoryOf(配置档)` 就是内置配置档所在的文件夹；在编辑器中它是该配置档的
+输出文件夹，因此同样的代码在 Play Mode 中也能运行（开启[模拟](#编辑器模拟)时由工程提供，关闭时来自构建）：
+
+```csharp
+await ContentService.RegisterPackedDirectoryAsync(ContentRemote.BuiltInDirectoryOf("Base"));   // BuiltIn，Packed
+// ContentService.RegisterDirectory(ContentRemote.BuiltInDirectoryOf("Base"));                // BuiltIn，None 或 Engine
+```
+
+`BuiltInAndRemote` 配置档把同一个文件夹作为下载的 `BuiltInDirectory` 传入 —— 见 [从 CDN 下载内容](#从-cdn-下载内容)。
+
+播放器构建会：
+
+- 放入各配置档的 **上一次构建**：请先构建内容再构建播放器（CI 中先 `tools/build-content.sh`，再构建播放器）；
+- 在内置配置档没有构建、是设定交付方式之前的构建、装着别的配置档的构建、在后处理器中失败的构建、用别的归档格式构建，
+  或为其他平台、更新的引擎构建时 **失败**（包的表中没有的平台的播放器只载入正是为该目标构建的内容）—— 消息会指出是哪个
+  配置档以及该怎么做。构建脚本中请检查 `report.summary.result`；
+- 在工程中存在 `Assets/StreamingAssets/ContentLink/<配置档>` 时失败：播放器会把它和构建混在一起；
+- 记录一行：放入了什么、留在服务器上的是什么、自行处理的是什么。
 
 ### 设置示例
 
@@ -347,25 +384,41 @@ public class ItemView : MonoBehaviour
 
 | 字段 | 值 |
 |---|---|
-| Output path | `Assets/StreamingAssets/MainContent` |
+| Output path | `Build/Content/Main` |
+| Delivery | `BuiltIn` |
 | Archive | `None`（想要更小的文件就用 `Packed` + `LZ4`） |
 
 ```csharp
-var path = Path.Combine(Application.streamingAssetsPath, "MainContent");
+var path = ContentRemote.BuiltInDirectoryOf("Main");
 ContentService.RegisterDirectory(path);                      // Archive = None
 // await ContentService.RegisterPackedDirectoryAsync(path);  // Archive = Packed
 ```
+
+输出路径位于 `Assets/StreamingAssets/` 之下的工程照常运行：它的交付方式是 `Manual`。
 
 **从 CDN 下载** —— 无需重新构建应用即可更新：
 
 | 字段 | 值 |
 |---|---|
 | Output path | `Build/Content/Main` |
+| Delivery | `Remote` |
 | Archive | `Packed`，Compression `LZ4`，Max archive MB `20` |
 
 每次构建后上传输出文件夹，启动时下载 —— 见 [从 CDN 下载内容](#从-cdn-下载内容)。
 
-**本体加可下载的包** —— 每个各用一个配置档，如 [多个配置档](#多个配置档分别注册的内容目录) 所示。
+**放在应用里，并从 CDN 更新** —— 首次运行离线也能用，之后的构建只下载变化的部分：
+
+| 字段 | 值 |
+|---|---|
+| Output path | `Build/Content/Main` |
+| Delivery | `BuiltInAndRemote` |
+| Archive | `Packed`，Compression `LZ4` |
+
+播放器带着构建它时的那份构建；每次构建后像 `Remote` 一样上传。启动时把 `ContentRemote.BuiltInDirectoryOf("Main")` 作为
+`BuiltInDirectory` 传入：播放器自带的部分会复制到缓存而不是下载，离线时也会回退到它。
+
+**本体加可下载的包** —— 每个各用一个配置档，如 [多个配置档](#多个配置档分别注册的内容目录) 所示：本体用 `BuiltIn`（或
+`BuiltInAndRemote`），每个包用 `Remote`。包之间共享的内容请放在本体里并按名称加载。
 
 ### 常见构建错误
 
@@ -379,6 +432,10 @@ ContentService.RegisterDirectory(path);                      // Archive = None
 | `… asset(s) under '…' belong to no category`（警告） | 为该文件夹添加类别 —— 那些资源没有被构建 |
 | `'…' is a V1 sprite atlas under the source root` | 把图集迁移到 Sprite Atlas V2 —— 见 [须知](#须知) |
 | `profile is for … but the active build target is …` | 切换平台，或把 *Target* 设为 `NoTarget` |
+| `delivery … needs the Packed archive` | 把 *Archive* 设为 `Packed`：下载只处理 Packed 目录 |
+| `output path '…' is inside Assets/ but delivery is …` | 把 *Output path* 移到 `Assets/` 之外（或把 *Delivery* 设为 `Manual`） |
+| `'Assets/StreamingAssets/ContentLink/…' exists in the project` | 删除该文件夹或改名 |
+| `profile name '…' differs from profile '…' only in case or Unicode form` | 给两个配置档之一改名 |
 
 ### 从命令行构建
 
@@ -596,7 +653,7 @@ h.Dispose();   // 归还 —— 或者交给一个作用域：scope.Attach(h)
 ```csharp
 var options = new ContentRemoteOptions
 {
-    BuiltInDirectory = Path.Combine(Application.streamingAssetsPath, "MainContent"),   // 可选：应用自带的一份副本
+    BuiltInDirectory = ContentRemote.BuiltInDirectoryOf("Main"),   // 可选：交付方式 BuiltInAndRemote 自带的副本
     RetryCount = 3,
     Timeout = 30,
 };
@@ -621,15 +678,45 @@ else
 - 一个配置档的缓存文件夹 **或** 内置文件夹只注册其中之一，不要两个都注册：引擎会拒绝同一构建的第二个目录。
 - 在文件夹已注册的情况下下载是安全的；更新会在下一次注册该文件夹时生效。
 - 在编辑器中开启模拟时，检查会直接由工程应答，不发出任何请求。要试真实下载，请关闭模拟。
+- 装着别的配置档构建的缓存文件夹 —— 只差大小写的两个名称在大多数文件系统上是同一个文件夹 —— 不会被当作本配置档的缓存：
+  检查会重新下载；离线时不会回退到它，而是在 `remote.Error` 中说明。
 
 | 选项 | 默认 | 含义 |
 |---|---|---|
 | `CacheRoot` | `persistentDataPath/ContentLink` | 缓存放在哪里：`<CacheRoot>/<profile>` |
-| `BuiltInDirectory` | 无 | 应用自带的 Packed 构建 |
+| `BuiltInDirectory` | 无 | 应用自带的 Packed 构建 —— 交付方式 `BuiltInAndRemote` 时为 `ContentRemote.BuiltInDirectoryOf(配置档)` |
 | `Timeout` | `0`（无） | 多少秒没有新字节就重试请求 |
 | `RetryCount` | `0` | 每个请求的重试次数 |
 | `VerifyCachedFiles` | `false` | 也校验已缓存文件的 MD5 |
 | `WebRequestOverride`、`TransformUrl` | 无 | 调整每个请求（请求头）或 URL（签名） |
+| `CertificatePins` | 无 | 以服务器的密钥代替系统校验来信任它 — 见下文 |
+
+**使用私有 CA 或自签名证书的服务器。** 服务器证书由系统校验，因此自签名服务器或由设备不信任的 CA 签发的服务器会被拒绝
+（`remote.Error` 中为 `SSL CA certificate error`）。可以把 CA 装进设备的信任存储 — 放进 macOS 钥匙串的 CA 无需代码
+即被信任 — 或者固定（pin）服务器的密钥：
+
+```csharp
+options.CertificatePins = new[]
+{
+    "sha256/<服务器密钥 SHA-256 的 base64>",
+    "sha256/<下一个密钥 — 更换服务器密钥期间>",
+};
+```
+
+pin 是 `sha256/` 加上这一行的输出（这一行只输出 base64）：
+
+```sh
+openssl s_client -connect cdn.internal.example:443 -servername cdn.internal.example </dev/null 2>/dev/null \
+  | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl enc -base64
+```
+
+- pin 代替系统校验：密钥在 pin 中的服务器被接受，有效期和主机名不检查。被拒绝的密钥的 pin 会写在 `remote.Error`
+  中。
+- 重定向到达的每个主机都要加入 pin。有 pin 时基础 URL 必须是 `https`，被重定向离开 `https` 的请求会失败。
+- 在 `WebRequestOverride` 中设置的处理器会代替 pin。每个请求都要新建一个 — 引擎会随请求一起释放其处理器。
+- 已在 macOS 播放器（Mono、IL2CPP）上验证。Unity 文档称 Android、iOS 也支持证书处理器 — iOS、tvOS、visionOS 仅在
+  启用 arbitrary loads 时 — WebGL 不支持。这些平台未经验证。
+- 播放器每拒绝一个证书都会以错误级别记录 `Curl error 60 …` — 无论是否有 pin。
 
 ## 本地化内容
 
@@ -738,6 +825,8 @@ bool SwitchLocale(string code)   // "ko"、"ja"、…… —— 只用本体时�
 - **让内容根目录与 `Resources` 文件夹分开。** 同时位于两者中的文件会以两个名称被构建两次。
 - **不要在内容场景加载过程中停止 Play Mode** —— 无论是否使用 ContentLink，6000.6 编辑器在这种情况下都可能崩溃。
 - **在编辑器中 `Resources.UnloadAsset` 不会卸载任何东西。** 请在播放器中确认 `res:` 资源的释放。
+- **Android 尚未在真机上验证。** 内置的 `Packed` 配置档要用文件 API 从播放器的 StreamingAssets 读取，而文件 API 读不到 APK
+  内部。在 Android 上建议使用 `BuiltInAndRemote`：它复制到缓存时用 `UnityWebRequest` 读取自带的构建。
 
 ## 许可证
 
