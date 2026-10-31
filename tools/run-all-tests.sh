@@ -31,11 +31,12 @@
 # takes --no-playmode and --player. Any other mix is refused (exit 2), whatever the order.
 #
 # Environment variables:
-#   UNITY_PATH        Override the Unity executable path (default: Hub 6000.6.0f1)
+#   UNITY_PATH        Override the Unity executable path (default: Hub 6000.6.7f1)
+#   UNITY_TIMEOUT     Outer limit of each Unity run in seconds (default: 3600; 0 = none)
 #
-# Exit code: non-zero if anything fails (CI friendly). A suite that ran no tests fails, and so does a fixture whose
-# one-time teardown failed, an inconclusive test, or a skipped one that is not on the expected list (EXPECTED_SKIPS in
-# the summary below).
+# Exit code: non-zero if anything fails (CI friendly). A suite that ran no tests fails, and so does a fixture that
+# failed outside its tests (a one-time setup or teardown), an inconclusive test, or a skipped one that is not on the
+# expected list (EXPECTED_SKIPS in the summary below).
 
 set -uo pipefail
 
@@ -47,9 +48,10 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 RESULTS_DIR="${REPO_ROOT}/Logs/test-results"
 
 # Unity project & version (tests/LinkTests/ProjectSettings/ProjectVersion.txt)
-UNITY_VERSION="6000.6.0f1"
+UNITY_VERSION="6000.6.7f1"
 UNITY_PROJECT="${REPO_ROOT}/tests/LinkTests"
 UNITY_PATH="${UNITY_PATH:-/Applications/Unity/Hub/Editor/${UNITY_VERSION}/Unity.app/Contents/MacOS/Unity}"
+UNITY_TIMEOUT="${UNITY_TIMEOUT:-3600}"
 
 # dotnet verification harness (console program, see header)
 HARNESS_PROJECT="${REPO_ROOT}/com.xpTURN.ContentLink/Tests~/Verify"
@@ -137,11 +139,15 @@ run_unity() {
   local unity_log="${RESULTS_DIR}/unity-${slug}.log"
 
   echo "${C_BLD}▶ ${label}${C_RST}  (log: ${unity_log})"
+  # A Play Mode run that was cut off leaves UTF's bootstrap scene (Assets/InitTestScene<guid>.unity and its .meta)
+  # behind, and the next run does not remove it. Cleared unless an editor holds the project.
+  lsof -t "${UNITY_PROJECT}/Temp/UnityLockfile" >/dev/null 2>&1 || rm -f "${UNITY_PROJECT}"/Assets/InitTestScene*
   # -runTests handles batch mode and exit automatically (do not combine with -quit).
   # Unity returns an exit code based on the test result (0=pass, 2=test failure, etc.).
   # -buildTarget StandaloneOSX: the content directories are built per target and must match the
   # editor's active target for Play Mode to load them.
-  "${UNITY_PATH}" \
+  # perl's alarm cuts the editor off after UNITY_TIMEOUT seconds (exit 142).
+  perl -e 'alarm shift; exec @ARGV' "${UNITY_TIMEOUT}" "${UNITY_PATH}" \
     -runTests \
     -batchmode \
     -nographics \
@@ -151,6 +157,7 @@ run_unity() {
     -logFile "${unity_log}" \
     -buildTarget StandaloneOSX
   local rc=$?
+  [[ ${rc} -eq 142 ]] && echo "${C_RED}The editor ran past UNITY_TIMEOUT (${UNITY_TIMEOUT} s) and was stopped.${C_RST}" >&2
 
   if [[ ! -f "${results_xml}" ]]; then
     echo "${C_RED}Unity result file was not produced. Check the log:${C_RST} ${unity_log}" >&2
@@ -214,7 +221,7 @@ RST = "\033[0m"  if tty else ""
 rows = []          # (suite, total, passed, failed, skipped)
 failures = []      # (suite, test_fullname)
 unexpected = []    # (suite, test_fullname, result, reason): skipped or inconclusive, not on EXPECTED_SKIPS
-teardown = []      # (suite, fixture_fullname, message): a one-time teardown that failed
+fixtures = []      # (suite, fixture_fullname, site, message): a fixture that failed outside its tests
 
 # Tests a suite skips on purpose — each says why in its Ignore message. Any other skipped test, and any inconclusive
 # one, fails the run: a broken condition or a missing fixture makes tests skip, and a skipped test proves nothing.
@@ -280,11 +287,12 @@ for path in sorted(glob.glob(os.path.join(results_dir, "unity-*.xml"))):
             name = tc.get("fullname", tc.get("name", "?"))
             if tc.get("result") == "Inconclusive" or name not in EXPECTED_SKIPS.get(suite, ()):   # the list takes skips only
                 unexpected.append((suite, name, tc.get("result"), (tc.findtext("reason/message") or "").strip()))
-    # A fixture whose one-time teardown failed (a leak check) says so on its own suite only: its tests passed, the root
-    # counts and the editor's exit code (0) miss it.
+    # A fixture that failed outside its tests says so on its own suite only. After a one-time teardown (a leak check)
+    # its tests passed, so the root counts and the editor's exit code (0) miss it. A suite that failed because a test
+    # under it did says site="Child".
     for ts in root.iter("test-suite"):
-        if ts.get("result") == "Failed" and ts.get("site") == "TearDown":
-            teardown.append((suite, ts.get("fullname", ts.get("name", "?")), (ts.findtext("failure/message") or "").strip()))
+        if ts.get("result") == "Failed" and ts.get("site") != "Child":
+            fixtures.append((suite, ts.get("fullname", ts.get("name", "?")), ts.get("site", "?"), (ts.findtext("failure/message") or "").strip()))
 
 if not rows:
     # Exiting 0 here would call a run that produced nothing a success.
@@ -302,7 +310,7 @@ parse_errors  = [x for x in failures if x[1].startswith("<parse")]
 # a filter that matches nothing, a harness that printed its final line and no check) or skips alone. A suite whose
 # result did not parse is reported there instead.
 empty = [r[0] for r in rows if r[2] == 0 and r[3] == 0 and r[0] not in {x[0] for x in parse_errors}]
-bad = set(empty) | {x[0] for x in parse_errors + unexpected + teardown}   # rows that fail the gate besides their FAIL count
+bad = set(empty) | {x[0] for x in parse_errors + unexpected + fixtures}   # rows that fail the gate besides their FAIL count
 
 # Print the table
 name_w = max(len(r[0]) for r in rows + [("SUITE", 0, 0, 0, 0)])
@@ -319,7 +327,7 @@ print("  " + "-" * (name_w + 31))
 print(f"{BLD}{fmt('TOTAL', tot, pas, fai, ski)}{RST}")
 
 # Suites that were expected but left no result file. A compile error, a licence failure, a locked
-# project or a hung editor all land here, and none of them produce a row of their own.
+# project or a hung editor (stopped at UNITY_TIMEOUT) all land here, and none of them produce a row of their own.
 found = {r[0] for r in rows}
 missing = [name for name in expected if name not in found]
 if missing:
@@ -339,11 +347,11 @@ if empty:
     print(f"{RED}{BLD}Suites that ran no tests ({len(empty)}):{RST}")
     for name in empty:
         print(f"  {RED}✗{RST} {name}")
-if teardown:
+if fixtures:
     print()
-    print(f"{RED}{BLD}Fixtures whose one-time teardown failed ({len(teardown)}):{RST}")
-    for suite, name, msg in teardown:
-        print(f"  {RED}✗{RST} [{suite}] {name} — {msg}")
+    print(f"{RED}{BLD}Fixtures that failed outside their tests ({len(fixtures)}):{RST}")
+    for suite, name, site, msg in fixtures:
+        print(f"  {RED}✗{RST} [{suite}] {name} @{site} — {msg}")
 if unexpected:
     print()
     print(f"{RED}{BLD}Inconclusive, or skipped and not on EXPECTED_SKIPS ({len(unexpected)}):{RST}")
@@ -360,7 +368,7 @@ if parse_errors:
 dotnet_rc, unity_rc = os.environ.get("DOTNET_RC", "0"), os.environ.get("UNITY_RC", "0")   # the harness's exit code · a flag for the Unity runs
 runners = ([f"dotnet exited {dotnet_rc}"] if dotnet_rc not in ("", "0") else []) + (["a Unity run exited non-zero"] if unity_rc not in ("", "0") else [])
 inconclusive = sum(1 for x in unexpected if x[2] == "Inconclusive")
-reasons = fai or parse_errors or missing or empty or unexpected or teardown
+reasons = fai or parse_errors or missing or empty or unexpected or fixtures
 
 print()
 if not reasons and not runners:
@@ -370,7 +378,7 @@ else:
     suffix = f", {len(missing)} suite(s) missing" if missing else ""
     suffix += f", {len(empty)} suite(s) ran no tests" if empty else ""
     suffix += f", {len(parse_errors)} unreadable result(s)" if parse_errors else ""
-    suffix += f", {len(teardown)} fixture teardown failure(s)" if teardown else ""
+    suffix += f", {len(fixtures)} fixture failure(s) outside tests" if fixtures else ""
     suffix += f", {inconclusive} inconclusive" if inconclusive else ""
     suffix += f", {len(unexpected) - inconclusive} unexpected skip(s)" if len(unexpected) > inconclusive else ""
     suffix += f", but {' · '.join(runners)} with nothing failed in its results — see its log" if not reasons else ""

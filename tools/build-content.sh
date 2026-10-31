@@ -24,21 +24,25 @@
 # Defaults: project samples/LinkSample (relative to the ContentLink root) · target StandaloneOSX · log Logs/build-content.log
 #
 # Exit code: Unity's — 0 when the build succeeded, 1 when the build failed or an option was wrong
-# (ContentBuildCLI calls EditorApplication.Exit(1)), 2 when this script refused to start.
+# (ContentBuildCLI calls EditorApplication.Exit(1)), 2 when this script refused to start, 142 when the editor
+# ran past UNITY_TIMEOUT and was stopped.
 #
 # The project must not be open in another editor instance: batch mode needs the project lock and fails
-# without a clear message otherwise, so the lock file is checked first.
+# without a clear message otherwise, so the lock file is checked first. A lock file no process holds (left by a
+# crash or a stopped run) is not a refusal: the editor takes it over.
 #
 # Environment variables:
-#   UNITY_PATH        Override the Unity executable path (default: Hub 6000.6.0f1)
+#   UNITY_PATH        Override the Unity executable path (default: Hub 6000.6.7f1)
+#   UNITY_TIMEOUT     Outer limit of the editor run in seconds (default: 3600; 0 = none)
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-UNITY_VERSION="6000.6.0f1"
+UNITY_VERSION="6000.6.7f1"
 UNITY_PATH="${UNITY_PATH:-/Applications/Unity/Hub/Editor/${UNITY_VERSION}/Unity.app/Contents/MacOS/Unity}"
+UNITY_TIMEOUT="${UNITY_TIMEOUT:-3600}"
 PROJECT="${REPO_ROOT}/samples/LinkSample"
 TARGET="StandaloneOSX"
 LOG="${REPO_ROOT}/Logs/build-content.log"
@@ -74,9 +78,9 @@ if [[ ! -x "${UNITY_PATH}" ]]; then
   exit 2
 fi
 
-if [[ -f "${PROJECT}/Temp/UnityLockfile" ]]; then
-  echo "refusing to start: ${PROJECT} is open in another editor instance (Temp/UnityLockfile exists)." >&2
-  echo "  Batch mode needs the project lock. Close the editor, or delete the stale lock file after a crash." >&2
+if lsof -t "${PROJECT}/Temp/UnityLockfile" >/dev/null 2>&1; then
+  echo "refusing to start: ${PROJECT} is open in another editor instance (it holds Temp/UnityLockfile)." >&2
+  echo "  Batch mode needs the project lock. Close the editor." >&2
   exit 2
 fi
 
@@ -85,7 +89,8 @@ echo "▶ ContentLink ${METHOD} · project ${PROJECT} · target ${TARGET} · ${#
 echo "  log: ${LOG}"
 
 # ${CL_ARGS[@]+…} below: bash < 4.4 calls an empty array unbound under set -u
-"${UNITY_PATH}" \
+# perl's alarm cuts the editor off after UNITY_TIMEOUT seconds (exit 142).
+perl -e 'alarm shift; exec @ARGV' "${UNITY_TIMEOUT}" "${UNITY_PATH}" \
   -batchmode \
   -nographics \
   -quit \
@@ -100,6 +105,8 @@ rc=$?
 [[ -f "${LOG}" ]] && grep -h "\[ContentLink" < "${LOG}" | sed 's/^/  /' | tail -n 20   # a regular file only: `-l -` logs to stdout
 if [[ ${rc} -eq 0 ]]; then
   echo "✔ ${METHOD} done (exit 0)"
+elif [[ ${rc} -eq 142 ]]; then
+  echo "✗ stopped at UNITY_TIMEOUT (${UNITY_TIMEOUT} s, exit 142) — see ${LOG}"
 else
   echo "✗ failed (exit ${rc}) — see ${LOG}"
 fi

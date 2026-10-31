@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.5.1] - 2026-10-31
+
+No code or API changes — the package contents are the same as 0.5.0. The sample and test projects move to Unity
+6000.6.7f1, and the repository's test and build scripts give each editor run an outer time limit.
+
+### Changed
+- The sample project `samples/LinkSample` and the test project `tests/LinkTests` open in Unity 6000.6.7f1, which
+  `tools/run-all-tests.sh` and `tools/build-content.sh` use when `UNITY_PATH` is not set. `tests/LinkTests` passes
+  there: EditMode 157, PlayMode in the editor 198 (8 skipped, all on the expected list).
+- `tools/run-all-tests.sh` and `tools/build-content.sh` stop an editor run after `UNITY_TIMEOUT` seconds (3600 by
+  default, 0 for none).
+
+### Fixed
+- `tools/run-all-tests.sh` reports a fixture that failed outside its tests wherever it failed — a one-time setup as
+  well as a teardown — and before each run removes the `Assets/InitTestScene*` scene an interrupted run left behind,
+  unless an editor holds the project.
+- `tools/build-content.sh` no longer refuses a project whose `Temp/UnityLockfile` no process holds.
+
 ## [0.5.0] - 2026-10-25
 
 Delivery: each profile says whether its build ships in the player, downloads from a server, or both — the player build
