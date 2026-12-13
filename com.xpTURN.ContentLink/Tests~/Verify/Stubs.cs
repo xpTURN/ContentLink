@@ -451,8 +451,8 @@ namespace Unity.Loading
         public static bool operator ==(LoadableObjectId a, LoadableObjectId b) => a.value == b.value;
         public static bool operator !=(LoadableObjectId a, LoadableObjectId b) => a.value != b.value;
         public static string OidHex(int v) => v.ToString("x32");
-        // Real-engine format: { oid-10631ae2bdc563cb89b073d5a49ccfdc, guid: 12445bf6…, fileID: 2800000, type: 3 }
-        public override string ToString() => "{ oid-" + OidHex(value) + ", guid: " + OidHex(value) + ", fileID: " + value + ", type: 3 }";
+        // Real-engine format: 6000.6 { oid-10631ae2bdc563cb89b073d5a49ccfdc, guid: 12445bf6…, fileID: 2800000, type: 3 } · 6000.7 the same without the oid
+        public override string ToString() => FakeEngine.IdsWithoutOid ? "{ guid: " + OidHex(value) + ", fileID: " + value + ", type: 3 }" : "{ oid-" + OidHex(value) + ", guid: " + OidHex(value) + ", fileID: " + value + ", type: 3 }";
     }
     [Serializable] public struct LoadableSceneId : IEquatable<LoadableSceneId>
     {
@@ -470,6 +470,8 @@ namespace Unity.Loading
 
     public static class FakeEngine
     {
+        /// <summary>The string form of a LoadableObjectId as 6000.7 prints it: no object-id hash.</summary>
+        public static bool IdsWithoutOid;
         public static readonly Dictionary<int, Object> Assets = new();       // id → asset (a missing id fails to load)
         public static readonly Dictionary<int, int> Refs = new();            // engine reference counts
         public static readonly Dictionary<int, string> IdDir = new();        // id → owning directory
@@ -493,6 +495,9 @@ namespace Unity.Loading
             foreach (var d in also) { int i = RegisterOrder.IndexOf(d); if (Registered.Contains(d) && i > at) { best = d; at = i; } }
             return best ?? owner;
         }
+        /// <summary>A registered path's build name, where a test gives one: the engine takes one directory per name, wherever it lies (measured on 6000.7).</summary>
+        public static readonly Dictionary<string, string> BuildNameOf = new();
+        public static int RegisterCalls;
         public static int AwayRefs(int id) { int n = 0; foreach (var kv in RefsAway) if (kv.Key.Item1 == id) n += kv.Value; return n; }
         /// <summary>Matches the real editor: in Play Mode an id that is in no directory still loads. A player build does not do that.</summary>
         public static bool EditorServesAnyId;
@@ -574,7 +579,7 @@ namespace Unity.Loading
         {
             public override void Post(SendOrPostCallback d, object state) { try { d(state); } catch (Exception e) { AsyncVoidExceptions.Add(e); } }
         }
-        /// <summary>Scene loads started and not yet arrived, by scene guid. Unregistering the directory of one crashes the real editor (measured on 6000.6): the stub's engine throws.</summary>
+        /// <summary>Scene loads started and not yet arrived, by scene guid. Unregistering any directory meanwhile crashes the real editor (measured on 6000.6 and 6000.7): the stub's engine throws.</summary>
         public static readonly Dictionary<int, int> ScenesInFlight = new();
         public static bool IsLoaded(UnityEngine.SceneManagement.SceneHandle h) { foreach (var s in LoadedScenes) if (s.handle == h) return true; return false; }
         // Fake editor project: path ↔ asset ↔ LoadableObjectId. Path lookups ignore case and answer with the path as registered,
@@ -715,7 +720,7 @@ namespace Unity.Loading
 
     public static class ContentLoadManager
     {
-        public static ContentDirectoryHandle RegisterContentDirectory(string path) { if (!FakeEngine.Registered.Add(path)) throw new InvalidOperationException("Content directory is already registered: " + path); FakeEngine.RegisterOrder.Remove(path); FakeEngine.RegisterOrder.Add(path); return new ContentDirectoryHandle { path = path }; }
+        public static ContentDirectoryHandle RegisterContentDirectory(string path) { FakeEngine.RegisterCalls++; if (FakeEngine.BuildNameOf.TryGetValue(path, out var name)) foreach (var other in FakeEngine.Registered) if (other != path && FakeEngine.BuildNameOf.TryGetValue(other, out var taken) && taken == name) throw new InvalidOperationException("Failed to register content directory from manifest"); if (!FakeEngine.Registered.Add(path)) throw new InvalidOperationException("Content directory is already registered: " + path); FakeEngine.RegisterOrder.Remove(path); FakeEngine.RegisterOrder.Add(path); return new ContentDirectoryHandle { path = path }; }
         public static T[] GetRootAssets<T>(ContentDirectoryHandle h) where T : Object
         { var l = new List<T>(); foreach (var o in FakeEngine.Dirs[h.path]) if (o is T t) l.Add(t); return l.ToArray(); }
         public static ContentDirectoryHandle[] GetContentDirectories()
@@ -725,7 +730,7 @@ namespace Unity.Loading
             foreach (var kv in FakeEngine.IdDir) if (kv.Value == h.path && FakeEngine.RefOf(kv.Key) - FakeEngine.AwayRefs(kv.Key) > 0) throw new InvalidOperationException($"engine: unregister with live Loadable {kv.Key}");
             foreach (var kv in FakeEngine.RefsAway) if (kv.Key.Item2 == h.path && kv.Value > 0) throw new InvalidOperationException($"engine: unregister with live Loadable {kv.Key.Item1} it serves for another directory — the real engine unloads it under its holder");
             foreach (var s in FakeEngine.LoadedScenes) if (FakeEngine.SceneDir.TryGetValue(s.loadableSceneId.guid, out var d) && d == h.path) throw new InvalidOperationException($"engine: unregister with open scene {s.name}");
-            foreach (var kv in FakeEngine.ScenesInFlight) if (FakeEngine.SceneDir.TryGetValue(kv.Key, out var d) && d == h.path) throw new InvalidOperationException($"engine: unregister with a scene load in flight {kv.Key} — the real editor crashes");
+            foreach (var kv in FakeEngine.ScenesInFlight) throw new InvalidOperationException($"engine: unregister with a scene load in flight {kv.Key} — the real editor crashes");
             FakeEngine.Registered.Remove(h.path); FakeEngine.RegisterOrder.Remove(h.path);
         }
     }
@@ -871,8 +876,9 @@ namespace UnityEditor
             if (FakeEngine.SubAssetsAt.TryGetValue(path, out var subs)) foreach (var s in subs) Walk(s, true);
             return files.ToArray();
         }
+        public static int RepresentationCalls;   // test helper
         public static Object[] LoadAllAssetRepresentationsAtPath(string p)
-            => p != null && FakeEngine.SubAssetsAt.TryGetValue(p, out var l) ? l.ToArray() : new Object[0];
+            => ++RepresentationCalls > 0 && p != null && FakeEngine.SubAssetsAt.TryGetValue(p, out var l) ? l.ToArray() : new Object[0];
         public static void SaveAssets() { }
     }
     public static class EditorUtility
@@ -919,7 +925,7 @@ namespace UnityEditor
         public static bool FailNextBuild;
         public static bool ThrowNextBuild;                   // the next BuildContentDirectory throws
         public static bool ManifestWithoutContentHash;       // the fake manifest omits ContentHash (older shape)
-        public static int ManifestVersion = 1;               // the fake manifest's version: another is a shape the package does not know
+        public static int ManifestVersion = 1;               // the fake manifest's version: 2 is the shape 6000.7 writes, with a ContentLayout.json in the build history; any other, one the package does not know
         public static readonly string[] EngineKinds = { ".cf", ".archive", ".resS", ".resource" };
         public static Build.Reporting.BuildReport BuildContentDirectory(BuildContentDirectoryParameters p)
         {
@@ -953,13 +959,18 @@ namespace UnityEditor
                 else
                 {
                     var roots = new List<string>(); var loadables = new List<string>(); var files = new List<string>();
+                    var layoutRoots = new List<string>(); var layoutIds = new List<string>();   // version 2: the loadables are in the history's layout, not in the manifest
+                    void Layout(int id, int file, string guid = null)
+                        => layoutIds.Add("{\"GUID\":\"" + (guid ?? (FakeEngine.ObjectById.TryGetValue(id, out var of) && FakeEngine.PathOf.TryGetValue(of, out var at) ? AssetDatabase.AssetPathToGUID(at) : "")) + "\",\"LFID\":" + id + ",\"IdentifierType\":3,\"SerializedFile\":" + file + "}");
                     var scenes = new List<string>(); var carried = new HashSet<string>(); var held = new List<string>();   // held: asset and scene paths whose holdings the build carries
                     files.Add("{\"Index\":0,\"ID\":\"Library/unity default resources\",\"IsBuiltIn\":true,\"SerializedFileDependencies\":[]}");
                     int next = 1, rootIndex = 0;
                     foreach (var root in p.rootAssetPaths ?? new string[0])
                     {
                         FakeEngine.MainAssetAt.TryGetValue(root, out var rootObject);   // a root catalog is a load target too, keyed by its own id's hash (measured)
-                        var rootHash = Unity.Loading.LoadableObjectId.OidHex(rootObject != null && FakeEngine.ObjectIdOf.TryGetValue(rootObject, out var rootId) ? rootId : -(++rootIndex));
+                        if (rootObject == null || !FakeEngine.ObjectIdOf.TryGetValue(rootObject, out var rootId)) rootId = -(++rootIndex);
+                        var rootHash = Unity.Loading.LoadableObjectId.OidHex(rootId);
+                        layoutRoots.Add(layoutIds.Count.ToString()); Layout(rootId, 0, AssetDatabase.AssetPathToGUID(root));
                         roots.Add("\"" + rootHash + "\"");
                         if (carried.Add(rootHash)) loadables.Add("{\"ObjectIdHash\":\"" + rootHash + "\",\"SerializedFile\":0,\"Identifier\":0}");   // file 0: the checks count the entries' files only
                         if (rootObject is xpTURN.ContentLink.ContentCatalog sceneCat)
@@ -976,6 +987,7 @@ namespace UnityEditor
                                 carried.Add(Unity.Loading.LoadableObjectId.OidHex(e.id.value));
                                 var hash = Unity.Loading.LoadableObjectId.OidHex(e.id.value);
                                 loadables.Add("{\"ObjectIdHash\":\"" + hash + "\",\"SerializedFile\":" + next + ",\"Identifier\":" + e.id.value + "}");
+                                Layout(e.id.value, next);
                                 files.Add("{\"Index\":" + next + ",\"ID\":\"" + hash + ".cfid\",\"IsBuiltIn\":false,\"SerializedFileDependencies\":[0]" + (ManifestWithoutContentHash ? "" : ",\"ContentHash\":\"d" + hash.Substring(1) + "\"") + "}");
                                 Write(System.IO.Path.Combine(p.outputPath, "d" + hash.Substring(1) + ".cf"), "cf");   // matches the real engine: the on-disk name differs from the cfid
                                 next++;
@@ -987,7 +999,9 @@ namespace UnityEditor
                             foreach (var id in ids)
                             {
                                 var hash = Unity.Loading.LoadableObjectId.OidHex(id);
-                                if (carried.Add(hash)) loadables.Add("{\"ObjectIdHash\":\"" + hash + "\",\"SerializedFile\":0,\"Identifier\":" + id + "}");
+                                if (!carried.Add(hash)) continue;
+                                loadables.Add("{\"ObjectIdHash\":\"" + hash + "\",\"SerializedFile\":0,\"Identifier\":" + id + "}");
+                                Layout(id, 0);
                             }
                         if (FakeEngine.HeldScenes.TryGetValue(path, out var heldScenes))
                             foreach (var scenePath in heldScenes)
@@ -998,8 +1012,17 @@ namespace UnityEditor
                     }
                     var json = "{\"Version\":" + ManifestVersion + ",\"BuildInfo\":{\"BuildName\":\"" + (p.name ?? "") + "\",\"BuiltWithTypeTrees\":" + ((p.options & BuildContentOptions.DisableWriteTypeTree) == 0 ? "true" : "false") + "},"
                              + "\"RootAssets\":[" + string.Join(",", roots) + "],\"Loadables\":[" + string.Join(",", loadables) + "],\"LoadableScenes\":[" + string.Join(",", scenes) + "],\"SerializedFiles\":[" + string.Join(",", files) + "]}";
-                    Write(System.IO.Path.Combine(p.outputPath, "abc123.json"), json);
-                    Write(System.IO.Path.Combine(p.outputPath, "BuildManifestHash.txt"), "abc123");
+                    var manifestHash = "abc123";
+                    if (ManifestVersion == 2)   // as 6000.7 writes it: StableId with no extension, IsBuiltIn only when true, the roots by file and identifier, no loadables
+                    {
+                        var files2 = files.ConvertAll(f => f.Replace("\"ID\"", "\"StableId\"").Replace(".cfid\"", "\"").Replace(",\"IsBuiltIn\":false", ""));
+                        json = "{\"Version\":" + ManifestVersion + ",\"BuildInfo\":{\"BuildName\":\"" + (p.name ?? "") + "\",\"BuiltWithTypeTrees\":" + ((p.options & BuildContentOptions.DisableWriteTypeTree) == 0 ? "true" : "false") + "},"
+                             + "\"RootAssets\":[" + string.Join(",", roots.ConvertAll(_ => "{\"SerializedFile\":0,\"Identifier\":11400000}")) + "],\"LoadableScenes\":[" + string.Join(",", scenes) + "],\"SerializedFiles\":[" + string.Join(",", files2) + "]}";
+                        manifestHash = UnityEngine.Hash128.Compute(json + string.Join(",", layoutIds)).ToString();
+                        Build.BuildHistory.Record(manifestHash, "\"RootAssets\":[" + string.Join(",", layoutRoots) + "],\"LoadableObjectIds\":[" + string.Join(",", layoutIds) + "]");
+                    }
+                    Write(System.IO.Path.Combine(p.outputPath, manifestHash + ".json"), json);
+                    Write(System.IO.Path.Combine(p.outputPath, "BuildManifestHash.txt"), manifestHash);
                 }
                 if (failed != null)
                 {
@@ -1029,6 +1052,13 @@ namespace UnityEditor
             => o != null && FakeEngine.ObjectIdOf.TryGetValue(o, out var v) ? new LoadableObjectId { value = v } : default;
         public static Object LoadableObjectIdToObject(LoadableObjectId id)
             => FakeEngine.ObjectById.TryGetValue(id.value, out var o) ? o : null;
+        public static bool TryDeconstructLoadableObjectId(LoadableObjectId id, out UnityEngine.GUID guid, out long localId, out UnityEngine.FileIdentifierType type)
+        {
+            bool known = FakeEngine.ObjectById.TryGetValue(id.value, out var o) && FakeEngine.PathOf.ContainsKey(o);
+            guid = known ? new UnityEngine.GUID(AssetDatabase.AssetPathToGUID(FakeEngine.PathOf[o])) : default;
+            localId = known ? id.value : 0; type = default;
+            return known;
+        }
     }
     public static class LoadableSceneIdEditorUtility
     {
@@ -1061,6 +1091,70 @@ namespace UnityEditor.SceneManagement
                 op.Complete();
             });
             return op;
+        }
+    }
+}
+
+namespace UnityEngine
+{
+    /// <summary>Holds the text it was made from: a GUID of these stubs is an asset path unless SetGuid gave it another.</summary>
+    public readonly struct GUID
+    {
+        readonly string m_Text;
+        public GUID(string text) { m_Text = text; }
+        public override string ToString() => m_Text ?? "00000000000000000000000000000000";
+    }
+    public readonly struct Hash128
+    {
+        readonly string m_Hex;
+        Hash128(string hex) { m_Hex = hex; }
+        public static Hash128 Parse(string hex) => new Hash128(hex);
+        public static Hash128 Compute(string text)
+        {
+            using var md5 = System.Security.Cryptography.MD5.Create();
+            return new Hash128(Convert.ToHexString(md5.ComputeHash(System.Text.Encoding.UTF8.GetBytes(text))).ToLowerInvariant());
+        }
+        public override string ToString() => m_Hex ?? "00000000000000000000000000000000";
+    }
+    public enum FileIdentifierType { NonAssetType, DeprecatedCachedAssetType, SerializedAssetType, MetaAssetType }
+}
+
+namespace UnityEditor.Build
+{
+    public class BuildReportSummary { public UnityEngine.GUID BuildSessionGUID; }
+    /// <summary>The editor's build history (Library/BuildHistory): a folder per build, with the ContentLayout.json 6000.7 writes there.</summary>
+    public static class BuildHistory
+    {
+        public static bool Records = true;             // false: builds leave nothing in it
+        public static int LayoutVersion = 3;
+        public static string LayoutManifestHash;       // the hash the layout says it is of; null = the manifest's own
+        static readonly Dictionary<string, string> s_SessionOf = new();   // manifest hash → session
+        static string s_Root;
+        public static void Record(string manifestHash, string layoutFields)
+        {
+            s_SessionOf.Remove(manifestHash);
+            if (!Records) return;
+            if (s_Root == null)
+            {
+                s_Root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "clink-history-" + Guid.NewGuid().ToString("N"));
+                AppDomain.CurrentDomain.ProcessExit += (_, _) => { if (System.IO.Directory.Exists(s_Root)) System.IO.Directory.Delete(s_Root, true); };
+            }
+            var session = Guid.NewGuid().ToString("N");
+            System.IO.Directory.CreateDirectory(System.IO.Path.Combine(s_Root, session));
+            System.IO.File.WriteAllText(System.IO.Path.Combine(s_Root, session, "ContentLayout.json"), "{\"Version\":" + LayoutVersion + ",\"BuildManifestHash\":\"" + (LayoutManifestHash ?? manifestHash) + "\"," + layoutFields + "}");
+            s_SessionOf[manifestHash] = session;
+        }
+        public static bool TryGetBuildSummaryForManifestHash(UnityEngine.Hash128 hash, out BuildReportSummary summary)
+        {
+            summary = s_SessionOf.TryGetValue(hash.ToString(), out var session) ? new BuildReportSummary { BuildSessionGUID = new UnityEngine.GUID(session) } : null;
+            return summary != null;
+        }
+        public static bool TryGetFilePath(UnityEngine.GUID session, string file, out string path)
+        {
+            path = s_Root == null ? null : System.IO.Path.Combine(s_Root, session.ToString(), file);
+            if (path != null && System.IO.File.Exists(path)) return true;
+            path = null;
+            return false;
         }
     }
 }

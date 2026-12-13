@@ -31,9 +31,9 @@ samples/LinkSample/*.sln
 samples/LinkSample/*.slnx
 samples/LinkSample/*.csproj
 
-tests/LinkTests/*.sln
-tests/LinkTests/*.slnx
-tests/LinkTests/*.csproj
+tests/LinkTests.*/*.sln
+tests/LinkTests.*/*.slnx
+tests/LinkTests.*/*.csproj
 
 **/TestContent/Generated/
 **/TestContent/Generated.meta

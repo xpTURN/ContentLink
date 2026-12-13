@@ -174,7 +174,8 @@ namespace xpTURN.ContentLink
         /// <summary>
         /// Whether this player can load what <paramref name="index"/> describes, before anything is mounted: the platform always;
         /// without type trees the exact engine and catalog layout (another layout crashes the player); with type trees
-        /// nothing built by a newer engine than this one. <paramref name="reason"/> says why not.
+        /// nothing built by a newer engine than this one, nor by one whose content format this engine does not read.
+        /// <paramref name="reason"/> says why not.
         /// </summary>
         public static bool CheckCompatible(Index index, out string reason) => CheckCompatible(index, null, null, out reason);
 
@@ -240,7 +241,19 @@ namespace xpTURN.ContentLink
                 reason = $"it was built by a newer engine ({index.UnityVersion}) than this one ({Application.unityVersion})";
                 return false;
             }
+            else if (ContentFormat(index.UnityVersion) != ContentFormat(Application.unityVersion))
+            {
+                reason = $"it was built by {index.UnityVersion}, whose content format this engine ({Application.unityVersion}) does not read — rebuild it with this engine's editor";
+                return false;
+            }
             return true;
+        }
+
+        /// <summary>The content format an engine writes, and the only one it registers: 1 up to 6000.6, 2 from 6000.7 on — another makes the engine's registration throw (measured on 6000.7).</summary>
+        internal static int ContentFormat(string unityVersion)
+        {
+            TryParseVersion(unityVersion, out var v);
+            return v[0] > 6000 || (v[0] == 6000 && v[1] >= 7) ? 2 : 1;
         }
 
         /// <summary>

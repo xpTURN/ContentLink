@@ -1,5 +1,83 @@
 # Changelog
 
+## [0.6.0] - 2026-12-13
+
+Unity 6.7: the package builds and loads content on 6000.7 as well as 6000.6, with one API on both. **Content built with
+6.6 does not load in 6.7, nor the other way round: build every profile again after changing the editor**, and keep one
+CDN folder per Unity version while apps of both are in use. On both, the editor simulation enters Play Mode faster in a
+project with many assets, a file replaced during Play keeps its name, and no directory is unregistered while a content
+scene is loading.
+
+### Building content
+- **The build manifest of 6000.7** (version 2) is read. It no longer lists the loadables, so `ContentBuildManifest` takes
+  them from `ContentLayout.json` in the editor's build history, found by the manifest's hash. Before, the manifest was
+  not read at all on 6000.7: whether another catalog names an asset or a scene of the build was not checked,
+  `ContentBuildResult.Loadables` was empty, and `Packed` archives were split by file name. Archives are split by the
+  same keys on both versions.
+- Where the build history does not have that file, or has an unknown version of it, the build still succeeds and one
+  warning says why and what is skipped; scenes are checked all the same.
+- `ObjectIdHash` (`ContentBuildManifest.Loadables`, `ContentBuildRunner.ObjectIdHash`) is a key: the engine's object-id
+  hash on 6000.6, `<asset GUID>:<local id>` on 6000.7. A partitioner or post-processor that compares it needs no change;
+  one that parses it as 32 hex digits does. `ContentBuildManifest.KnownVersion` is 2 — the newest version it reads.
+- The warning about load targets no catalog names gives their asset paths on 6000.7, where the ids have no hash: a sprite
+  is `'sheet.png[s0]'`, and an asset with no name of its own has its local id.
+
+### Loading content
+- **Content of the other format is refused by name.** `ContentArchives.CheckCompatible` refuses content built by 6000.6 on
+  6000.7 (a newer engine's content was refused already): a remote index before its archives are downloaded, the cache
+  and the built-in copy as fallbacks, `RegisterPackedDirectoryAsync` (`-1`), and a built-in profile in the player build.
+  Before, it passed and the engine threw at registration. A flat 6000.6 folder still throws from `RegisterDirectory`.
+- **Unregistering a directory no longer destroys assets in use on 6000.7.** There the engine gives an asset from the
+  directory registered last that carries its file, and destroys it with that directory: after a switch of locale, base
+  assets loaded while the old locale was registered were gone. `UnregisterDirectory` now takes the names away and
+  returns `true`, and the engine's registration and the mounted archives go in the `Collect` after the last such asset is
+  released. Registering the same build meanwhile takes it back; another build of it throws
+  `InvalidOperationException` naming what is held; `ContentRemote.ClearCache` refuses the folder.
+- `ContentService.SnapshotReleasing(List<ReleasingInfo>)`: the directories unregistered but not let go of yet.
+  `ContentScope.DumpTree` lists them with what holds each.
+- **No directory is unregistered while a content scene is loading**, on 6000.6 and 6000.7. Unity crashes when any directory
+  is unregistered during a scene load, also one that has nothing to do with the scene; before, only the scene's own was
+  refused. `UnregisterDirectory` now returns `false`, forced or not, with an error naming the loads, and
+  `HasSceneLoadsInFlight(dir)` is `true` for every registered directory meanwhile: wait for it before a switch of locale
+  that may run during a scene load. The later release on 6000.7 waits for the load too. A directory served from the
+  project by the editor simulation is refused only for the scenes it covers, as before.
+- The error of a refused `UnregisterDirectory` says that the engine registered the directory later, where it said the
+  directory was registered after the other: on 6000.7 one registered again may be the earlier one to the engine.
+- A `WebRequestOverride` that throws no longer leaves its request, and with it the archive's `.part` file, open: on
+  Windows an open file cannot be deleted.
+
+### Editor simulation
+- **Entering Play Mode costs less in a project with many assets.** Every Play read the files under a content root again,
+  twice when the directory was registered in `Awake`. They are now read once, at the first registration or lookup, so a
+  scene that registers nothing pays nothing. With domain reload turned off in the Enter Play Mode settings they are
+  kept, and the next Play reads them again only if the project changed. With 50,000 assets under the root, pressing Play
+  again with nothing changed takes 0.06 s instead of 1.0 s, and the first Play after a change 0.8 s; with domain reload
+  on, every Play is about 0.5 s shorter (measured on 6000.6).
+- `ContentLinkSimulation.Rebuild()` and `Drop()`, called by hand, read the project again as before.
+- **A file replaced during Play keeps its name** when the new one has another extension (`b.png` by `b.jpg`). Before, the
+  name stopped resolving until the next Play, with a false duplicate warning when the directory was registered after the
+  change. Where two registered directories have the name, deleting the file in the one that answers gives the other's, as
+  a build would. A handle taken before the change must be released first: one name is one asset while it is held.
+- **Windows: a file whose name is spelled decomposed (NFD) is found under a `PathWithExtension` root**, so the picker names
+  it and its name resolves. macOS finds a path in either Unicode form, Windows only as it is spelled on disk.
+- The warning about catalogs that do not record their source root comes at the first registration or lookup, so a Play
+  that does neither no longer shows it.
+
+### Known on 6000.7
+- A directory registered later that carries another build's copy of an asset gives that copy under the earlier
+  directory's name. Build directories that share assets together, and ship them together (README, *Unity 6.6 and 6.7*).
+- Checked on macOS and on Windows: the editor, Mono and IL2CPP players. Android and iOS players on 6000.7 are not
+  verified.
+
+### Changed
+- The repository has one test project per Unity version, `tests/LinkTests.6000.6` (6000.6.8f1) and
+  `tests/LinkTests.6000.7` (6000.7.0f1), with the same tests; `tools/check-linktests-sync.sh` compares them, and
+  `tools/run-all-tests.sh` runs both, or one with `--unity`. It runs on Windows too, in Git Bash with Python 3: the
+  suites and the player are then `StandaloneWindows64`. `--il2cpp` runs the player tests in an IL2CPP player.
+- `tools/build-content.sh` runs on Windows too, in Git Bash, where its default target is `StandaloneWindows64`. One build
+  serves Mono and IL2CPP players. It uses 6000.6.8f1 when `UNITY_PATH` is not set.
+- The sample's `Main` profile builds for the active target, where it was for `StandaloneOSX` alone.
+
 ## [0.5.1] - 2026-10-31
 
 No code or API changes — the package contents are the same as 0.5.0. The sample and test projects move to Unity

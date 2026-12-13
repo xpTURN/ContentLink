@@ -1,0 +1,2 @@
+# bash reads a CR as part of the line: the scripts are checked out with LF on Windows too
+*.sh text eol=lf

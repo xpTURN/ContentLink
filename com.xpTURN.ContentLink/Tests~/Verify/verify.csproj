@@ -3,6 +3,8 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <LangVersion>9.0</LangVersion>
+    <!-- run through dotnet: the host pack of net8.0 is not in every SDK, and nuget.config has no source to get it from -->
+    <UseAppHost>false</UseAppHost>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <DefineConstants>$(DefineConstants);UNITY_EDITOR</DefineConstants>

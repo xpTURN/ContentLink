@@ -15,8 +15,9 @@ namespace xpTURN.ContentLink.Editor
     /// an asset can be linked, edited, added or deleted and the next Play shows it without a build. The package's
     /// equivalent of Addressables' "Use Asset Database" play mode: an authoring convenience, never a substitute for
     /// the build. Rules:
-    ///   · volatile      — the overlay is a memory index (name → path), built at Play entry or first use and dropped
-    ///                     at Play exit. No catalog asset is written.
+    ///   · volatile      — the overlay is a memory index (name → path), built at the first registration or first use and
+    ///                     dropped at Play exit. No catalog asset is written. The files it is made from are kept until the
+    ///                     project changes, so the next Play without a domain reload does not read the project again.
     ///   · registered    — a directory whose path is a build profile's output is not registered with the engine at
     ///                     all: its names are answered from the profile's source root, so what you see is the project.
     ///                     Any other registration is real, and under its catalogs' root only a name no catalog
@@ -39,6 +40,26 @@ namespace xpTURN.ContentLink.Editor
 
         static Dictionary<string, Entry> s_Overlay;                                  // null = not built yet
         static Dictionary<string, Entry> s_SceneOverlay;                             // scenes, same shape
+
+        // The files under a root, as the AssetDatabase gave them: the overlay is made from them. Reading them costs about 10 ms for
+        // 1,000 assets (measured on 6000.6 and 6000.7), making the overlay from them a small part of that.
+        struct FileRow
+        {
+            public string Guid;
+            public string Path;
+            public string Name;      // under the root, in the list's style
+            public bool IsScene;
+            public bool IsCatalog;   // never a name: a build refuses a catalog under its root
+        }
+
+        sealed class FileList
+        {
+            public ContentNameStyle Style;
+            public List<FileRow> Rows;
+        }
+
+        static readonly Dictionary<string, FileList> s_Files = new(StringComparer.Ordinal);     // root → its files, until the project changes (OnInvalidated)
+        static readonly Dictionary<string, FileList> s_Indexed = new(StringComparer.Ordinal);   // root → the list the overlay was made from
 
         // A file's names by its GUID, for ContentRef: filled by the same scan, so a reference costs a dictionary lookup.
         struct GuidNames
@@ -111,16 +132,22 @@ namespace xpTURN.ContentLink.Editor
             EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
             EditorApplication.projectChanged -= ForgetGuids;
             EditorApplication.projectChanged += ForgetGuids;
-            ContentLinkEditorUtility.Invalidated -= ForgetAnswers;   // whatever drops the utility's caches — an atlas saved, a catalog imported or written, a profile edit
-            ContentLinkEditorUtility.Invalidated += ForgetAnswers;
+            ContentLinkEditorUtility.Invalidated -= OnInvalidated;   // whatever drops the utility's caches — a project change, an atlas saved, a catalog imported or written, a profile edit
+            ContentLinkEditorUtility.Invalidated += OnInvalidated;
         }
 
         static void OnPlayModeStateChanged(PlayModeStateChange change)
         {
             // The exit runs whatever the toggle says now: it may have been turned off during this Play (allowed —
             // served directories keep working), and the names it served still need the summary and the reset.
-            if (change == PlayModeStateChange.ExitingPlayMode) { Report(); Drop(); return; }
-            if (change == PlayModeStateChange.EnteredPlayMode && Enabled) Rebuild();
+            if (change == PlayModeStateChange.ExitingPlayMode)
+            {
+                Report();
+                if (Enabled) DropOverlay(); else Drop();
+                return;
+            }
+            // An overlay a lookup made in Edit Mode may be older than the project; this comes before any script of the Play runs (measured on 6000.6 and 6000.7).
+            if (change == PlayModeStateChange.ExitingEditMode) DropOverlay();
         }
 
         // ───────────── directories served from the project ─────────────
@@ -177,13 +204,18 @@ namespace xpTURN.ContentLink.Editor
         /// <summary>
         /// The registration seam: answers only in Play Mode with the simulation on, only for a profile's output
         /// folder, and refuses a profile whose source root is not a folder rather than falling back to the engine.
-        /// Scans the root right away, before the caller can ask for a name.
+        /// Scans the root right away, before the caller can ask for a name. The first registration of a Play makes the overlay,
+        /// whether the directory is served from the project or real.
         /// </summary>
         static ContentService.SimulatedDirectory OnRegister(string path)
         {
             if (!EditorApplication.isPlaying || !Enabled) return null;
             var directory = MatchProfile(path);
-            if (directory == null) return null;
+            if (directory == null)
+            {
+                if (s_Overlay == null) BuildOverlay();
+                return null;
+            }
             if (!AssetDatabase.IsValidFolder(directory.SourceRoot))
                 throw new InvalidOperationException(
                     $"[ContentLink] editor simulation: '{path}' is the output of profile '{directory.Profile}', but its source root '{directory.SourceRoot}' is not a folder — fix the profile or turn the simulation off.");
@@ -202,16 +234,24 @@ namespace xpTURN.ContentLink.Editor
 
         /// <summary>
         /// Indexes name → asset path for every catalog that knows its source root, plus the roots registrations asked
-        /// for. Paths only, so this is a folder walk and some string work: no asset is loaded. Returns the
-        /// number of names indexed.
+        /// for, reading the project again. Paths only, so this is a folder walk and some string work: no asset is loaded.
+        /// Returns the number of names indexed.
         /// </summary>
         public static int Rebuild()
+        {
+            s_Files.Clear();
+            return BuildOverlay();
+        }
+
+        /// <summary><see cref="Rebuild"/> from the files kept since the project last changed (<see cref="FilesOf"/>).</summary>
+        static int BuildOverlay()
         {
             var overlay = new Dictionary<string, Entry>(StringComparer.Ordinal);
             var scenes = new Dictionary<string, Entry>(StringComparer.Ordinal);
             var roots = new HashSet<string>(StringComparer.Ordinal);
             int rootless = 0;
             ForgetGuids();   // the scan below fills them again
+            s_Indexed.Clear();
 
             foreach (var catalog in ContentLinkEditorUtility.LoadCatalogs())
             {
@@ -235,33 +275,86 @@ namespace xpTURN.ContentLink.Editor
             return overlay.Count + scenes.Count;
         }
 
-        /// <summary>Adds a root to the overlay right away (a registration may come before Play entry's Rebuild).</summary>
+        /// <summary>Adds a registration's root to the overlay — unless the overlay has it from the files as they are now.</summary>
         static void EnsureScanned(string root)
         {
             root = root.Replace('\\', '/').TrimEnd('/');
             if (!s_ScannedRoots.Add(root)) return;
-            if (s_Overlay == null) { Rebuild(); return; }
-            if (AssetDatabase.IsValidFolder(root)) Scan(s_Overlay, s_SceneOverlay, root);
-            s_BracketChains.Clear();   // a root scanned now may hold either side of such a name
+            if (s_Overlay == null) { BuildOverlay(); return; }
+            IndexAgain(root);
         }
 
-        static void Scan(Dictionary<string, Entry> overlay, Dictionary<string, Entry> scenes, string root)
+        /// <summary>Makes the overlay's entries of one root from its files as they are now; the other roots' stay. False when they were made from those already.</summary>
+        static bool IndexAgain(string root)
+        {
+            if (s_Indexed.TryGetValue(root, out var indexed) && indexed == FilesOf(root)) return false;
+            Forget(s_Overlay, root);   // a file gone since would share its name with the one that took it over
+            Forget(s_SceneOverlay, root);
+            if (AssetDatabase.IsValidFolder(root)) Scan(s_Overlay, s_SceneOverlay, root);
+            s_BracketChains.Clear();   // a root scanned now may hold either side of such a name
+            return true;
+        }
+
+        /// <summary>Takes one root's entries out of the overlay, and the names no other root has.</summary>
+        static void Forget(Dictionary<string, Entry> names, string root)
+        {
+            foreach (var name in new List<string>(names.Keys))
+            {
+                Entry first = null, last = null;
+                for (var e = names[name]; e != null; e = e.Next)
+                {
+                    if (e.Root == root) continue;
+                    if (last == null) first = e; else last.Next = e;
+                    last = e;
+                }
+                if (last == null) { names.Remove(name); continue; }
+                last.Next = null;
+                names[name] = first;
+            }
+        }
+
+        /// <summary>The files under a root: the list kept since the project last changed, or read now. A list made in another name style is read again — the names differ.</summary>
+        static FileList FilesOf(string root)
         {
             var style = ContentLinkEditorUtility.NameStyleOf(root);   // once for the root, not once for every asset under it
-            foreach (var guid in AssetDatabase.FindAssets("", new[] { root }))
+            if (s_Files.TryGetValue(root, out var files) && files.Style == style) return files;
+
+            var guids = AssetDatabase.FindAssets("", new[] { root });
+            files = new FileList { Style = style, Rows = new List<FileRow>(guids.Length) };
+            foreach (var guid in guids)
             {
                 var path = AssetDatabase.GUIDToAssetPath(guid);
                 if (string.IsNullOrEmpty(path) || AssetDatabase.IsValidFolder(path)) continue;
                 if (!ContentLinkEditorUtility.IsUnder(root, path)) continue;
-                if (AssetDatabase.GetMainAssetTypeAtPath(path) == typeof(ContentCatalog))   // by its type, as the builder refuses it: the engine imports a catalog saved as .mat, .anim, .preset … too (measured)
+                files.Rows.Add(new FileRow
+                {
+                    Guid = guid,
+                    Path = path,
+                    Name = ContentLinkEditorUtility.ToName(root, path, style),
+                    IsScene = path.EndsWith(".unity", StringComparison.OrdinalIgnoreCase),
+                    IsCatalog = AssetDatabase.GetMainAssetTypeAtPath(path) == typeof(ContentCatalog),   // by its type, as the builder refuses it: the engine imports a catalog saved as .mat, .anim, .preset … too (measured)
+                });
+            }
+            s_Files[root] = files;
+            return files;
+        }
+
+        static void Scan(Dictionary<string, Entry> overlay, Dictionary<string, Entry> scenes, string root)
+        {
+            var files = FilesOf(root);
+            s_Indexed[root] = files;
+            foreach (var file in files.Rows)
+            {
+                var path = file.Path;
+                if (file.IsCatalog)
                 {
                     Debug.LogWarning($"[ContentLink] editor simulation: '{path}' is a ContentCatalog under '{root}' — a build refuses it, so it does not resolve here either.");
                     continue;
                 }
 
-                bool isScene = path.EndsWith(".unity", StringComparison.OrdinalIgnoreCase);
-                var name = ContentLinkEditorUtility.ToName(root, path, style);
-                AddGuidName(isScene ? s_SceneNamesByGuid : s_NamesByGuid, guid, name, root, path);
+                bool isScene = file.IsScene;
+                var name = file.Name;
+                AddGuidName(isScene ? s_SceneNamesByGuid : s_NamesByGuid, file.Guid, name, root, path);
 
                 // Assets and scenes share one name space in a directory, exactly as the builder's duplicate check does, so a
                 // "Foo.txt" next to a "Foo.unity" is refused here too instead of working only in the editor. Under another root
@@ -290,11 +383,18 @@ namespace xpTURN.ContentLink.Editor
             return null;
         }
 
-        /// <summary>Forgets the overlay. Play exit does this; so does turning the simulation off outside Play.</summary>
+        /// <summary>Forgets the overlay and the files it was made from. Turning the simulation off outside Play does this; Play exit forgets the overlay only.</summary>
         public static void Drop()
+        {
+            DropOverlay();
+            s_Files.Clear();
+        }
+
+        static void DropOverlay()
         {
             s_Overlay = null;
             s_SceneOverlay = null;
+            s_Indexed.Clear();
             s_ScannedRoots.Clear();
             s_Resolved.Clear();
             s_ResolvedSimulated.Clear();
@@ -337,7 +437,7 @@ namespace xpTURN.ContentLink.Editor
         {
             if (string.IsNullOrEmpty(name)) return default;
             if (!Enabled && !ContentService.HasSimulatedDirectories) return default;
-            if (s_Overlay == null) Rebuild();   // a boot script can load before EnteredPlayMode arrives
+            if (s_Overlay == null) BuildOverlay();   // asked before any registration
 
             var head = HeadOf(name);
             if (head == null)
@@ -351,6 +451,8 @@ namespace xpTURN.ContentLink.Editor
             if (entry == null || entry.Dup) return default;   // no root a gate accepts, or two files share the name under the one that wins
 
             var id = MakeId(name, entry);
+            if (!id.IsValid && AssetDatabase.GetMainAssetTypeAtPath(entry.Path) == null && IndexAgain(entry.Root))
+                return Resolve(name);   // its file is gone: another may have taken the name over, or another root's answers now
             if (id.IsValid) (simulated ? s_ResolvedSimulated : s_Resolved).Add(name);
             return simulated ? new ContentService.SimulatedAsset(id, dir) : new ContentService.SimulatedAsset(id);
         }
@@ -497,7 +599,7 @@ namespace xpTURN.ContentLink.Editor
             if (string.IsNullOrEmpty(guid)) return null;
             if (!ContentService.HasSimulatedDirectories && !Enabled) return null;   // this order: the toggle is an EditorPrefs read, and every lookup lands here
             sub = ContentLinkEditorUtility.Composed(sub);   // a reference keeps the sprite's name as it was spelled when it was picked
-            if (s_Overlay == null) Rebuild();
+            if (s_Overlay == null) BuildOverlay();
 
             var byGuid = isScene ? s_SceneNamesByGuid : s_NamesByGuid;
             if (!byGuid.TryGetValue(guid, out var names))
@@ -570,6 +672,13 @@ namespace xpTURN.ContentLink.Editor
             s_NamesByGuid.Clear();
             s_SceneNamesByGuid.Clear();
             s_SubNames.Clear();
+        }
+
+        /// <summary>What the editor utility read from the project may have changed: the kept file lists go with it, and the answers. Every project change raises this too.</summary>
+        static void OnInvalidated()
+        {
+            s_Files.Clear();
+            ForgetAnswers();
         }
 
         /// <summary>
@@ -686,7 +795,7 @@ namespace xpTURN.ContentLink.Editor
             viaProject = false;
             if (string.IsNullOrEmpty(name)) return false;
             if (!Enabled && !ContentService.HasSimulatedDirectories) return false;
-            if (s_SceneOverlay == null) Rebuild();
+            if (s_SceneOverlay == null) BuildOverlay();
 
             if (!s_SceneOverlay.TryGetValue(name, out var head))
             {

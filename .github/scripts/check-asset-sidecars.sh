@@ -20,7 +20,8 @@ cd "${REPO_ROOT}"
 
 ROOTS=(
   "com.xpTURN.ContentLink"
-  "tests/LinkTests/Assets"
+  "tests/LinkTests.6000.6/Assets"
+  "tests/LinkTests.6000.7/Assets"
   "samples/LinkSample/Assets"
 )
 

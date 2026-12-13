@@ -82,9 +82,13 @@ jobs:
       # A file without its .meta is invisible to Unity: a .cs is left out of the generated
       # csproj and the assembly stops compiling, an asset simply does not exist — while the
       # dotnet harness stays green because it never reads .meta. Checked on the tracked files
-      # of the package and of the two Unity projects.
+      # of the package and of the Unity projects.
       - name: Check .meta sidecars
         run: .github/scripts/check-asset-sidecars.sh
+
+      # One test project per editor line, each with its own copy of the tests.
+      - name: Check that the Unity test projects carry the same tests
+        run: tools/check-linktests-sync.sh
 
   version-check:
     name: Version manifests agree

@@ -58,6 +58,8 @@ namespace xpTURN.ContentLink
             public Unity.IO.Archive.ArchiveHandle[] Archives;   // set for a packed directory: unmounted when it is unregistered
             public string PackedFolder;                          // a packed directory's folder (full path); Path is the mount path
             public string[] PackedFiles;                         // the archives mounted from it (full paths) — the engine reads them on demand
+            public int Serial;                                   // its place in the engine's registration order, from 1; 0 for a simulated one
+            public string Content;                               // what tells its content from another build of the same folder (ContentOf); null when that cannot be read
             // Served from the project by the editor instead of the engine — no handle, no catalogs.
             public bool Simulated;
             public string Profile;
@@ -90,10 +92,20 @@ namespace xpTURN.ContentLink
             var simulated = DirectoryFallback?.Invoke(path);
             if (simulated != null) return RegisterSimulated(path, simulated);
 
-            var handle = ContentLoadManager.RegisterContentDirectory(path);
+            var content = FilesShared ? ContentOf(path) : null;
+            if (TryRevive(path, false, content, out var revived)) return revived;
+
+            ContentDirectoryHandle handle;
+            try { handle = ContentLoadManager.RegisterContentDirectory(path); }
+            catch (InvalidOperationException e) when (s_Releasing.Count > 0)   // the engine takes one directory per build name, wherever it lies (measured on 6000.7): another build of one still being released is refused
+            {
+                throw new InvalidOperationException($"{e.Message}{ReleasingText("\n[ContentLink] if this is another build of one of the directories below, it registers once what holds that one is released — they are unregistered, but the engine has not let go of them yet:")}", e);
+            }
             var rec = new DirectoryRecord
             {
                 Handle = handle,
+                Serial = ++s_LastSerial,
+                Content = content,
                 Path = path,
                 Catalogs = ContentLoadManager.GetRootAssets<ContentCatalog>(handle) ?? Array.Empty<ContentCatalog>(),
                 Alive = true,
@@ -141,7 +153,8 @@ namespace xpTURN.ContentLink
 
         /// <summary>
         /// Registers a directory the editor packed into archives: mounts every archive of archives.json
-        /// under one namespace, then registers the mount path like any flat directory. Unregistering unmounts again.
+        /// under one namespace, then registers the mount path like any flat directory. Unregistering unmounts again — once the engine
+        /// lets the directory go (<see cref="UnregisterDirectory"/>).
         /// Returns -1 (logged) when there is no index or one it cannot use (another version, an archive without its MD5, an archive
         /// name that is not <see cref="ContentArchives.IsArchiveName"/> or comes twice), it lists no archives, it describes content this player cannot load
         /// (another platform; without type trees another engine or catalog layout; a newer engine), or an archive's size on
@@ -188,6 +201,9 @@ namespace xpTURN.ContentLink
                     return -1;
                 }
             }
+            var content = FilesShared ? ContentOf(index) : null;
+            if (TryRevive(folder, true, content, out var revived)) return revived;   // still mounted
+
             s_Mounting.Add(folder);
             Unity.IO.Archive.ArchiveHandle[] handles;
             try { handles = await ContentArchives.MountAsync(directory, index); }
@@ -201,20 +217,21 @@ namespace xpTURN.ContentLink
             }
             s_Dirs[dir].Archives = handles;
             s_Dirs[dir].PackedFolder = folder;
+            s_Dirs[dir].Content = content;
             var files = new string[index.Archives.Length];
             for (int i = 0; i < files.Length; ++i) files[i] = NormalizePath(System.IO.Path.Combine(directory, index.Archives[i].File));
             s_Dirs[dir].PackedFiles = files;
             return dir;
         }
 
-        /// <summary>Whether a registered packed directory was mounted from <paramref name="folder"/> — or is being mounted from it.</summary>
+        /// <summary>Whether a registered packed directory was mounted from <paramref name="folder"/> — or is being mounted from it, or is still being released.</summary>
         internal static bool IsPackedFolderRegistered(string folder)
         {
             var full = NormalizePath(folder);
             if (s_Mounting.Contains(full)) return true;   // its archives are mounting
             for (int d = 0; d < s_Dirs.Count; ++d)
                 if (s_Dirs[d].Alive && s_Dirs[d].PackedFolder != null && string.Equals(s_Dirs[d].PackedFolder, full, StringComparison.OrdinalIgnoreCase)) return true;
-            return false;
+            return FindReleasing(full, true) >= 0;
         }
 
         /// <summary>Whether a registered packed directory has <paramref name="path"/> mounted — or a folder being mounted holds it; the engine reads it on demand, so it must stay (measured: a deleted one fails the loads).</summary>
@@ -228,6 +245,9 @@ namespace xpTURN.ContentLink
                 if (files == null) continue;
                 foreach (var f in files) if (string.Equals(f, full, StringComparison.OrdinalIgnoreCase)) return true;
             }
+            foreach (var rec in s_Releasing)
+                if (rec.PackedFiles != null)
+                    foreach (var f in rec.PackedFiles) if (string.Equals(f, full, StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
 
@@ -235,8 +255,15 @@ namespace xpTURN.ContentLink
         /// Unregisters a directory. The engine requires every Loadable from it to be released first, so this
         /// refuses while live assets remain — an asset another directory's name opened counts too when this directory gave it (registered
         /// after that one, it carries the same asset: two profiles whose roots nest). force=true invalidates the remaining leases (still refused while loading).
-        /// A scene of it still loaded, or still loading, refuses it too, forced or not. The names it took over answer from the directories
+        /// A scene of it still loaded refuses it too, forced or not, and so does any built scene still loading, of another directory as
+        /// well (<see cref="HasSceneLoadsInFlight"/>). The names it took over answer from the directories
         /// registered before it again — how a locale is switched off.
+        ///
+        /// True means its names are gone. On Unity 6.7 the engine may keep the directory — and a packed one its archives — a while longer:
+        /// it can have given the assets of directories registered earlier, and letting it go would destroy them under their holders. It
+        /// goes in the <see cref="Collect()"/> after the last of those is released, forced or not (<see cref="SnapshotReleasing"/>). Until then
+        /// it can give assets loaded anew as well, and they hold it too.
+        /// Registering the same content again meanwhile takes it back; another build of it throws until then.
         /// </summary>
         public static bool UnregisterDirectory(int dir, bool force = false)
         {
@@ -250,9 +277,9 @@ namespace xpTURN.ContentLink
                 if (Holds(dir, ls))
                     (scenes ??= new StringBuilder($"[ContentLink] '{rec.Path}' still has loaded scene(s) — unload them first:")).Append("\n  ").Append(ls.Key);
             if (scenes != null) { Debug.LogError(scenes.ToString()); return false; }   // cannot be forced: unloading is asynchronous
-            if (HasSceneLoadsInFlight(dir))   // cannot be forced: unregistering under a scene load crashes the engine (measured)
+            if (HasSceneLoadsInFlight(dir))   // cannot be forced: unregistering any directory under a scene load crashes the engine (measured)
             {
-                var loading = new StringBuilder($"[ContentLink] '{rec.Path}' has scene load(s) in flight — unregister it once they have ended (a cancelled one's too: the engine finishes it):");
+                var loading = new StringBuilder($"[ContentLink] '{rec.Path}' cannot be unregistered with scene load(s) in flight, its own or another directory's — unregister it once they have ended (a cancelled one's too: the engine finishes it):");
                 SceneLoadsInFlight(dir, loading);
                 Debug.LogError(loading.ToString());
                 return false;
@@ -272,7 +299,7 @@ namespace xpTURN.ContentLink
                 foreach (var i in blocking)
                 {
                     sb.Append($"\n  {s_Slots[i].Key} refs={s_Slots[i].Refs} status={s_Slots[i].Status}");
-                    if (s_Slots[i].Dir != dir && s_Slots[i].Dir >= 0) sb.Append($" — a name of '{s_Dirs[s_Slots[i].Dir].Path}', loaded from this directory: registered after it, this one carries the same asset");
+                    if (s_Slots[i].Dir != dir && s_Slots[i].Dir >= 0) sb.Append($" — a name of '{s_Dirs[s_Slots[i].Dir].Path}', loaded from this directory: the engine registered it later, and it carries the same asset");
                     anyLoading |= s_Slots[i].Status == ContentStatus.Loading;
                 }
                 if (!force || anyLoading) { Debug.LogError(sb.ToString()); return false; }
@@ -280,14 +307,174 @@ namespace xpTURN.ContentLink
                 foreach (var i in blocking) ForceFreeSlot(i);
             }
 
-            if (!rec.Simulated) ContentLoadManager.UnregisterContentDirectory(rec.Handle);   // a simulated directory was never registered with the engine
-            rec.Alive = false;
-            rec.Catalogs = Array.Empty<ContentCatalog>();
-            if (rec.Archives != null) { ContentArchives.Unmount(rec.Archives); rec.Archives = null; }
+            if (FilesShared && !rec.Simulated && Holders(rec, null) > 0)
+            {
+                s_Dirs[dir] = new DirectoryRecord { Path = rec.Path, Catalogs = Array.Empty<ContentCatalog>(), PackedFolder = rec.PackedFolder };
+                rec.Alive = false;
+                s_Releasing.Add(rec);
+            }
+            else
+            {
+                if (!rec.Simulated) ContentLoadManager.UnregisterContentDirectory(rec.Handle);   // a simulated directory was never registered with the engine
+                rec.Alive = false;
+                rec.Catalogs = Array.Empty<ContentCatalog>();
+                if (rec.Archives != null) { ContentArchives.Unmount(rec.Archives); rec.Archives = null; }
+            }
             var stale = new List<LoadableObjectId>();
             foreach (var kv in s_SimDirById) if (kv.Value == dir) stale.Add(kv.Key);
             foreach (var key in stale) s_SimDirById.Remove(key);
             RebuildNameIndex();
+            return true;
+        }
+
+        // ───────────── directories being released ─────────────
+        //
+        // From 6000.7 on the engine looks a loadable's file up in every directory and gives the one of the most recently registered
+        // directory that carries it, be it only as a dependency; unregistering that directory destroys the object under whoever holds
+        // it by another directory's name. Which directory is fixed as the load starts; what the file depends on comes from the same
+        // directory (measured on 6000.7 — editor, Mono and IL2CPP players). A built directory does not say which loadables its files
+        // serve, so every asset of an earlier directory loaded while this one was registered counts as held by it.
+
+        static readonly List<DirectoryRecord> s_Releasing = new();   // unregistered, but still the engine's
+        static int s_LastSerial;
+        static bool s_CheckReleasing;   // something was let go since the list was last looked at
+        static bool? s_FilesShared;
+        static bool FilesShared => s_FilesShared ??= ContentArchives.ContentFormat(Application.unityVersion) >= 2;
+
+        /// <summary>What the engine may have served from the directory for others: assets of earlier directories loaded — or loading — since it was registered, scenes it carries, and every scene load in flight. Returns how many, adding the first few names to <paramref name="names"/> when given.</summary>
+        static int Holders(DirectoryRecord rec, StringBuilder names)
+        {
+            const int k_Named = 10;
+            int count = 0;
+            foreach (var s in s_Slots)
+            {
+                if (!s.Alive || s.Simulated || s.Dir == ResourcesDirectory || s.LoadSerial < rec.Serial) continue;
+                if (s.Dir >= 0 && s_Dirs[s.Dir].Serial >= rec.Serial) continue;
+                if (count++ < k_Named) names?.Append("\n    ").Append(s.Key);
+            }
+            foreach (var ls in s_LoadedScenes)
+                if (Carries(rec, ls.Id) && count++ < k_Named) names?.Append("\n    ").Append(ls.Key);
+            foreach (var kv in s_Flights)   // whichever directory carries it: the engine cannot let go of any under a scene load (SceneLoadsInFlight)
+                if (count++ < k_Named) names?.Append("\n    ").Append(SceneKey(kv.Key));
+            if (count > k_Named) names?.Append("\n    … and ").Append(count - k_Named).Append(" more");
+            return count;
+        }
+
+        static bool Carries(DirectoryRecord rec, LoadableSceneId id)
+        {
+            if (!id.IsValid) return false;
+            foreach (var cat in rec.Catalogs)
+            {
+                if (cat == null) continue;
+                var scenes = cat.Scenes;
+                for (int i = 0; i < scenes.Count; ++i) if (scenes[i].id == id) return true;   // foreach over the interface allocates
+            }
+            return false;
+        }
+
+        /// <summary>Lets the engine have back every directory nothing holds any more.</summary>
+        static void ReleaseDirectories()
+        {
+            s_CheckReleasing = false;
+            for (int i = s_Releasing.Count - 1; i >= 0; --i)
+            {
+                var rec = s_Releasing[i];
+                if (Holders(rec, null) > 0) continue;
+                s_Releasing.RemoveAt(i);
+                try
+                {
+                    ContentLoadManager.UnregisterContentDirectory(rec.Handle);
+                    if (rec.Archives != null) ContentArchives.Unmount(rec.Archives);
+                }
+                catch (Exception e) { Debug.LogException(e); }
+            }
+        }
+
+        static int FindReleasing(string folder, bool packed)
+        {
+            for (int i = 0; i < s_Releasing.Count; ++i)
+            {
+                var rec = s_Releasing[i];
+                if ((rec.PackedFolder != null) == packed && string.Equals(packed ? rec.PackedFolder : NormalizePath(rec.Path), folder, StringComparison.OrdinalIgnoreCase)) return i;
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// Takes a directory still being released back: registered and mounted as it was, its names the latest again. Otherwise what
+        /// nothing holds any more goes first, as in <see cref="UnregisterDirectory"/>: the engine would refuse another build of it. Throws
+        /// when the folder holds another build by now and the old one is still held.
+        /// </summary>
+        static bool TryRevive(string folder, bool packed, string content, out int dir)
+        {
+            dir = -1;
+            if (s_Releasing.Count == 0) return false;
+            var full = NormalizePath(folder);
+            int i = FindReleasing(full, packed);
+            if (i < 0 || s_Releasing[i].Content != content)
+            {
+                Collect(ignoreDelay: true);
+                i = FindReleasing(full, packed);
+                if (i < 0) return false;
+            }
+            var rec = s_Releasing[i];
+            if (rec.Content != content)
+            {
+                var held = new StringBuilder($"[ContentLink] '{folder}' holds another build than the one unregistered from it, which the engine cannot let go of yet — release what holds it, then register again:");
+                Holders(rec, held);
+                throw new InvalidOperationException(held.ToString());
+            }
+            s_Releasing.RemoveAt(i);
+            rec.Alive = true;
+            s_Dirs.Add(rec);
+            RebuildNameIndex();
+            dir = s_Dirs.Count - 1;
+            return true;
+        }
+
+        /// <summary>A flat build's content is told by its manifest's hash. Null where the file cannot be read — inside an Android package, where it cannot change while the app runs either.</summary>
+        static string ContentOf(string path)
+        {
+            try
+            {
+                var file = System.IO.Path.Combine(path, "BuildManifestHash.txt");
+                return System.IO.File.Exists(file) ? System.IO.File.ReadAllText(file).Trim() : null;
+            }
+            catch (Exception) { return null; }
+        }
+
+        static string ContentOf(ContentArchives.Index index)
+        {
+            var sb = new StringBuilder();
+            foreach (var a in index.Archives) sb.Append(a.File).Append(':').Append(a.Md5).Append('\n');
+            return sb.ToString();
+        }
+
+        /// <summary>The directories being released and what holds each, after <paramref name="title"/>; empty when there are none.</summary>
+        internal static string ReleasingText(string title)
+        {
+            if (s_Releasing.Count == 0) return "";
+            var sb = new StringBuilder(title);
+            foreach (var rec in s_Releasing)
+            {
+                sb.Append("\n  ").Append(rec.PackedFolder ?? rec.Path).Append(" — held by:");
+                Holders(rec, sb);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>Whether the packed directory mounted from <paramref name="folder"/> is unregistered but cannot be let go of yet, and what holds it. One nothing holds any more is let go of here.</summary>
+        internal static bool IsReleasingFolder(string folder, out string held)
+        {
+            held = null;
+            var full = NormalizePath(folder);
+            if (FindReleasing(full, true) < 0) return false;
+            Collect(ignoreDelay: true);
+            int i = FindReleasing(full, true);
+            if (i < 0) return false;
+            var sb = new StringBuilder();
+            Holders(s_Releasing[i], sb);
+            held = sb.ToString();
             return true;
         }
 
@@ -529,7 +716,7 @@ namespace xpTURN.ContentLink
                     bool spelledOtherwise = false;   // a catalog an earlier version built on macOS: names as that editor spelled the paths
                     foreach (var e in cat.Entries)
                     {
-                        s_DirById[e.id] = d;
+                        if (!s_DirById.TryGetValue(e.id, out int at) || s_Dirs[at].Serial < rec.Serial) s_DirById[e.id] = d;   // the last the engine registered serves it: one taken back (TryRevive) is last here, not there
                         if (string.IsNullOrEmpty(e.name)) continue;
                         var key = ComposedOf(e.name);
                         spelledOtherwise |= !ReferenceEquals(key, e.name);
@@ -716,6 +903,7 @@ namespace xpTURN.ContentLink
         {
             public string Key;
             public int Dir;
+            public int LoadSerial;   // the last directory the engine had registered as the load started: none registered later serves it
             public int Source;       // the directory the engine serves it from: Dir, or one registered after it that carries the asset under another name
             public Loadable<Object> Loadable;
             public ContentStatus Status;
@@ -751,6 +939,7 @@ namespace xpTURN.ContentLink
             s.Key = key;
             s.Dir = dir;
             s.Source = dir;
+            s.LoadSerial = 0;
             s.Loadable = loadable;
             s.Status = ContentStatus.None;
             s.Refs = 0;
@@ -1053,6 +1242,7 @@ namespace xpTURN.ContentLink
             if (s.ById) { s_SlotById.Remove(s.Loadable.LoadableObjectId); s.ById = false; }
             s.Alive = false;
             s.Serial++;
+            s_CheckReleasing = true;
             s.Key = null;
             s.Loadable = null;
             s.Status = ContentStatus.None;
@@ -1077,6 +1267,7 @@ namespace xpTURN.ContentLink
         {
             if (s.Dir == ResourcesDirectory) { StartResourcesLoad(s); return; }
             s.Status = ContentStatus.Loading;
+            s.LoadSerial = s_LastSerial;
             uint serial = s.Serial;
             var loadable = s.Loadable;
             try { await loadable.LoadAsync(); }
@@ -1139,7 +1330,7 @@ namespace xpTURN.ContentLink
         {
             var s = s_Slots[si];
             var h = NewHandle<T>(si);
-            if (s.Status == ContentStatus.None) s.Status = ContentStatus.Loading;
+            if (s.Status == ContentStatus.None) { s.Status = ContentStatus.Loading; s.LoadSerial = s_LastSerial; }
             if (s.Status == ContentStatus.Loading)
             {
                 try
@@ -1246,6 +1437,7 @@ namespace xpTURN.ContentLink
                 FreeSlot(si);
                 ++freed;
             }
+            if (s_CheckReleasing && s_Releasing.Count > 0) ReleaseDirectories();
             return freed;
         }
 
@@ -1369,6 +1561,7 @@ namespace xpTURN.ContentLink
         {
             s_Flights.TryGetValue(id, out var n); n += delta;
             if (n <= 0) s_Flights.Remove(id); else s_Flights[id] = n;
+            if (delta < 0) s_CheckReleasing = true;
         }
 
         static readonly Dictionary<string, SceneNameEntry> s_SceneNames = new(StringComparer.Ordinal);
@@ -1625,27 +1818,29 @@ namespace xpTURN.ContentLink
         }
 
         /// <summary>
-        /// Whether a scene load from the directory is still in flight — what <see cref="UnregisterDirectory"/> refuses it for, forced or
-        /// not: a load ContentLink started that the engine has not finished, a cancelled one's too; for a directory served from the
-        /// project, a simulated load of a file it covers. False for a directory not registered. Wait for false before unregistering.
+        /// Whether a scene load in flight keeps the directory — what <see cref="UnregisterDirectory"/> refuses it for, forced or not:
+        /// any built scene's load ContentLink started that the engine has not finished, from this directory or another, a cancelled
+        /// one's too; for a directory served from the project, a load of a scene it covers. False for a directory not registered.
+        /// Wait for false before unregistering.
         /// </summary>
         public static bool HasSceneLoadsInFlight(int dir) => (uint)dir < (uint)s_Dirs.Count && s_Dirs[dir].Alive && SceneLoadsInFlight(dir, null);
 
         /// <summary>
-        /// The scene loads from the directory still in flight (<see cref="Flight"/>) and, for a directory served from the project, the
-        /// simulated loads of the files it covers (the editor's answer, as Holds covers an open one) — each one's name added to names
-        /// when given. The simulated ones do not count during Shutdown: a directory served from the project holds no engine directory.
+        /// The scene loads in flight (<see cref="Flight"/>) that keep the directory — every one of them: to unregister a directory the
+        /// engine first ends all its operations, and it crashes ending a scene load (measured on 6000.6 and 6000.7, the editor on Windows and macOS).
+        /// For a directory served from the project, those of its scenes and the simulated loads of the files it covers (the editor's
+        /// answer, as Holds covers an open one). Each one's name is added to names when given. The simulated ones do not count during Shutdown: a directory served from the project holds no engine directory.
         /// </summary>
         static bool SceneLoadsInFlight(int dir, StringBuilder names)
         {
             bool any = false;
+            var rec = s_Dirs[dir];
             foreach (var kv in s_Flights)
-                if (s_DirsBySceneId.TryGetValue(kv.Key, out var dirs) && dirs.Contains(dir))
+                if (!rec.Simulated || (s_DirsBySceneId.TryGetValue(kv.Key, out var dirs) && dirs.Contains(dir)))
                 {
                     if (names == null) return true;
                     any = true; names.Append("\n  ").Append(SceneKey(kv.Key));
                 }
-            var rec = s_Dirs[dir];
             var simulated = SceneLoadsInFlightFallback;
             if (!rec.Simulated || simulated == null || s_Quitting) return any;
             s_PathsInFlight.Clear();
@@ -1688,7 +1883,9 @@ namespace xpTURN.ContentLink
         static void OnSceneUnloaded(Scene scene)
         {
             int i = IndexOfScene(scene);
-            if (i >= 0) s_LoadedScenes.RemoveAt(i);
+            if (i < 0) return;
+            s_LoadedScenes.RemoveAt(i);
+            s_CheckReleasing = true;
         }
 
         // ───────────── diagnostics ─────────────
@@ -1736,6 +1933,24 @@ namespace xpTURN.ContentLink
             results.Clear();
             foreach (var ls in s_LoadedScenes)
                 results.Add(new SceneInfo(ls.Key, FirstHolder(ls), ls.Scene));
+        }
+
+        public readonly struct ReleasingInfo
+        {
+            public readonly string Path;      // the folder it was registered from
+            public readonly int Holders;      // assets and scenes of other directories that may have come from it
+            internal ReleasingInfo(string path, int holders) { Path = path; Holders = holders; }
+            public override string ToString() => $"'{Path}' holders={Holders}";
+        }
+
+        /// <summary>
+        /// Directories <see cref="UnregisterDirectory"/> took the names of but the engine still has — Unity 6.7 and newer: do not delete
+        /// or replace the folder of one. <see cref="ContentScope.DumpTree"/> names what holds each.
+        /// </summary>
+        public static void SnapshotReleasing(List<ReleasingInfo> results)
+        {
+            results.Clear();
+            foreach (var rec in s_Releasing) results.Add(new ReleasingInfo(rec.PackedFolder ?? rec.Path, Holders(rec, null)));
         }
 
         static int FirstHolder(in LoadedScene ls)
@@ -1811,6 +2026,7 @@ namespace xpTURN.ContentLink
         static void ResetStatics()   // runs on every Play entry, even with domain reload disabled
         {
             ReleaseLeftoverDirectories();
+            s_Releasing.Clear(); s_LastSerial = 0; s_CheckReleasing = false; s_FilesShared = null;
             s_Dirs.Clear(); s_Mounting.Clear(); s_Names.Clear(); s_DirById.Clear(); s_SimDirById.Clear();
             s_Slots.Clear(); s_FreeSlots.Clear(); s_SlotByKey.Clear(); s_SlotById.Clear(); s_Pending.Clear();
             s_Leases = new Lease[256]; s_LeaseHigh = 0; s_FreeLeases.Clear();

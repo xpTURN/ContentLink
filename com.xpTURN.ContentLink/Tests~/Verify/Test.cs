@@ -196,6 +196,738 @@ static class Test
         FakeEngine.AddProjectAsset("Assets/Content/Resources/UI/both.png", new Texture2D { name = "both" });
     }
 
+    /// <summary>65) IMP022 — what 6000.7 writes and reads: manifest version 2 with the loadables in the build history's ContentLayout.json, ids with no object-id hash, and content of another engine line refused.</summary>
+    static void Section65()
+    {
+        Console.WriteLine("65) IMP022 Unity 6000.7 — manifest version 2, its loadables from the build history, ids with no object-id hash, and the content format of another engine line");
+        Init(typeof(ContentService), "ResetStatics");
+        UnityEditor.ScriptableSingleton<ContentBuildSettings>.ResetForTests();
+        ContentDirectoryBuilder.ClearOverrides();
+        FakeEngine.ClearProject(); FakeEngine.Folders.Add("Assets/Cat65"); FakeEngine.Folders.Add("Assets/Other65");
+        ContentLinkEditorUtility.Invalidate();
+        var settings = ContentBuildSettings.instance;
+        var tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "clink-65-" + Guid.NewGuid().ToString("N"));
+        settings.Active.OutputPath = System.IO.Path.Combine(tmp, "main");
+
+        // another profile's names: big (an asset) and os (a scene) — and an asset in no root, free
+        var big = new Texture2D { name = "big" }; var free = new Texture2D { name = "free" };
+        FakeEngine.AddProjectAsset("Assets/O65/big.png", big); FakeEngine.AddProjectAsset("Assets/O65/os.unity", new UnityEditor.SceneAsset { name = "os" }); FakeEngine.AddProjectAsset("Assets/Lib65/free.png", free);
+        var other = ScriptableObject.CreateInstance<ContentCatalog>();
+        other.EditorSetEntries(new[] { new ContentCatalog.Entry { name = "big", id = UnityEditor.LoadableObjectIdEditorUtility.CreateLoadableObjectId(big), guid = "Assets/O65/big.png", sub = "" } });
+        other.EditorSetScenes(new[] { new ContentCatalog.SceneEntry { name = "os", id = UnityEditor.LoadableSceneIdEditorUtility.CreateLoadableSceneId("Assets/O65/os.unity"), guid = "Assets/O65/os.unity" } });
+        UnityEditor.AssetDatabase.CreateAsset(other, "Assets/Other65/O.asset");
+
+        // this profile's root: a holder, a texture, a sheet with two sprites (three load targets of one file)
+        FakeEngine.AddProjectAsset("Assets/C65/h.asset", new Object { name = "h" });
+        FakeEngine.AddProjectAsset("Assets/C65/t.png", new Texture2D { name = "t" });
+        FakeEngine.AddProjectAsset("Assets/C65/sheet.png", new Texture2D { name = "sheet" }, new Sprite { name = "s0" }, new Sprite { name = "s1" });
+        void Hold(Object asset = null, string scene = null)
+        {
+            FakeEngine.HeldIds.Remove("Assets/C65/h.asset"); FakeEngine.HeldScenes.Remove("Assets/C65/h.asset");
+            if (asset != null) FakeEngine.HeldIds["Assets/C65/h.asset"] = new System.Collections.Generic.List<int> { FakeEngine.ObjectIdOf[asset] };
+            if (scene != null) FakeEngine.HeldScenes["Assets/C65/h.asset"] = new System.Collections.Generic.List<string> { scene };
+        }
+        var profile = settings.Add("P65");
+        profile.SourceRoot = "Assets/C65"; profile.OutputPath = System.IO.Path.Combine(tmp, "p");
+        profile.Catalogs = new[] { new ContentBuildSettings.CatalogEntry { SubFolder = "", CreateAt = "Assets/Cat65/P65.asset" } };
+        // one build: the engine line's shapes, what the layout is like, the warnings it gave
+        (ContentBuildResult r, int warnings, string warning) Build(bool v2, ContentBuildSettings.ArchiveMode mode = ContentBuildSettings.ArchiveMode.None, bool history = true, int layout = 3, string layoutOf = null)
+        {
+            profile.Archive = mode;
+            if (System.IO.Directory.Exists(profile.OutputPath)) System.IO.Directory.Delete(profile.OutputPath, true);
+            UnityEditor.BuildPipeline.ManifestVersion = v2 ? 2 : 1; FakeEngine.IdsWithoutOid = v2;
+            UnityEditor.Build.BuildHistory.Records = history; UnityEditor.Build.BuildHistory.LayoutVersion = layout; UnityEditor.Build.BuildHistory.LayoutManifestHash = layoutOf;
+            try
+            {
+                Debug.LastWarning = "";
+                ContentBuildResult r = null; int w = Warn(() => r = ContentBuildRunner.Build(profile, showProgress: false));
+                return (r, w, Debug.LastWarning);
+            }
+            finally
+            {
+                UnityEditor.BuildPipeline.ManifestVersion = 1; FakeEngine.IdsWithoutOid = false;
+                UnityEditor.Build.BuildHistory.Records = true; UnityEditor.Build.BuildHistory.LayoutVersion = 3; UnityEditor.Build.BuildHistory.LayoutManifestHash = null;
+            }
+        }
+        string Errs(ContentBuildResult r) => string.Join(" | ", r.Errors);
+        string Named(ContentBuildResult r) => string.Join(",", r.Loadables.ConvertAll(l => $"{l.Catalog}:{l.Name}:{l.File ?? "-"}"));
+        string Files(ContentBuildResult r) => r.Manifest?.SerializedFiles == null ? "-" : string.Join(",", Array.ConvertAll(r.Manifest.SerializedFiles, f => $"{f.Index}:{f.ID}:{f.IsBuiltIn}:{f.ContentHash}"));
+
+        // ── T1: the same content in both shapes ──
+        Hold();
+        var one = Build(v2: false); var two = Build(v2: true);
+        var distinct = new System.Collections.Generic.HashSet<string>(); foreach (var l in two.r.Loadables) if (l.File != null) distinct.Add(l.File);
+        Check(one.r.Succeeded && two.r.Succeeded && one.r.Manifest.Version == 1 && two.r.Manifest?.Version == 2 && two.warnings == 0 && !string.IsNullOrEmpty(two.r.ManifestPath)
+              && one.r.BuiltNames.Count >= 4 && string.Join(",", two.r.BuiltNames) == string.Join(",", one.r.BuiltNames) && Named(two.r) == Named(one.r) && distinct.Count == two.r.Loadables.Count,
+              $"T1 a version 2 manifest gives what version 1 gives for the same content: every name, its catalog and its own file on disk — the two sprites of one sheet too (actual: {two.r.Manifest?.Version} · warnings {two.warnings} '{two.warning}' · names {two.r.BuiltNames.Count} / {one.r.BuiltNames.Count} · files {distinct.Count} · {Named(two.r)})");
+        Check(Files(two.r) == Files(one.r) && two.r.Manifest.SerializedFiles[0].ID == "Library/unity default resources" && two.r.Manifest.SerializedFiles[1].ID.EndsWith(".cfid", StringComparison.Ordinal),
+              $"T1b its serialized files read into the members version 1 fills: ID is StableId with version 1's extension, a built-in file's as it is (actual: {Files(two.r)})");
+        Check(two.r.Manifest?.RootAssets?.Length == 1 && Array.Exists(two.r.Manifest.Loadables, l => l.ObjectIdHash == two.r.Manifest.RootAssets[0]) && two.r.Manifest.RootAssets[0].StartsWith("Assets/Cat65/P65.asset:", StringComparison.Ordinal),
+              $"T1c its root catalogs come from the layout, keyed as the loadables are (actual: {string.Join(",", two.r.Manifest?.RootAssets ?? new[] { "null" })})");
+
+        // ── T2: the load target check ──
+        Hold(big);
+        var refused = Build(v2: true);
+        Check(!refused.r.Succeeded && refused.r.Errors.Count == 1 && refused.r.Errors[0].Contains("this build carries 1 asset(s) that 'Assets/Other65/O.asset' names") && refused.r.Errors[0].Contains("— 'big' (Assets/O65/big.png): ") && refused.warnings == 0,
+              $"T2 an asset another catalog names fails the build on version 2 too (actual: {refused.r.Succeeded} · warnings {refused.warnings} · {Errs(refused.r)})");
+        Hold(free);
+        var loose = Build(v2: true); var loose1 = Build(v2: false);
+        Check(loose.r.Succeeded && loose.warnings == 1 && loose.warning.Contains("1 load target(s) no catalog of this project names") && loose.warning.Contains("— 'Assets/Lib65/free.png': ") && !loose.warning.Contains("oid-"),
+              $"T2b one that no catalog names is a warning that shows the asset's path (actual: {loose.warnings} · {loose.warning})");
+        Check(loose1.r.Succeeded && loose1.warnings == 1 && loose1.warning.Contains("— oid-" + LoadableObjectId.OidHex(FakeEngine.ObjectIdOf[free]) + ": "),
+              $"T2c (control) version 1 still shows the object-id hash (actual: {loose1.warnings} · {loose1.warning})");
+
+        // several load targets of one file: each is told from the others
+        {
+            var sheet = new Texture2D { name = "lsheet" }; var sprites = new Sprite[7]; for (int i = 0; i < 7; ++i) sprites[i] = new Sprite { name = "s" + i };
+            FakeEngine.AddProjectAsset("Assets/Lib65/lsheet.png", sheet, sprites);
+            var ghost = new Texture2D { name = "ghost" }; FakeEngine.AddProjectAsset("Assets/Lib65/ghost.asset", new Object { name = "ghostMain" }, ghost); FakeEngine.SubAssetsAt["Assets/Lib65/ghost.asset"].Clear();   // a hidden sub-asset: the representations leave it out (measured on 6000.6 and 6000.7)
+            void HoldAll(params Object[] assets) => FakeEngine.HeldIds["Assets/C65/h.asset"] = new System.Collections.Generic.List<int>(Array.ConvertAll(assets, a => FakeEngine.ObjectIdOf[a]));
+            HoldAll(sheet, sprites[0], sprites[1], ghost);
+            var subs = Build(v2: true); var subs1 = Build(v2: false);
+            Check(subs.r.Succeeded && subs.warnings == 1 && subs.warning.Contains("4 load target(s)") && subs.warning.Contains("'Assets/Lib65/lsheet.png'") && subs.warning.Contains("'Assets/Lib65/lsheet.png[s0]'") && subs.warning.Contains("'Assets/Lib65/lsheet.png[s1]'")
+                  && subs.warning.Contains($"'Assets/Lib65/ghost.asset' (local id {FakeEngine.ObjectIdOf[ghost]})"),
+                  $"T2d a sheet and its sprites are shown apart, the sprites as a catalog names them, and a sub-asset the editor does not list by its local id (actual: {subs.warnings} · {subs.warning})");
+            Check(subs1.r.Succeeded && subs1.warnings == 1 && subs1.warning.Split("oid-").Length == 5 && !subs1.warning.Contains("lsheet"),
+                  $"T2e (control) version 1 still shows four hashes (actual: {subs1.warnings} · {subs1.warning})");
+            Hold(); int quiet = UnityEditor.AssetDatabase.RepresentationCalls; Build(v2: true); quiet = UnityEditor.AssetDatabase.RepresentationCalls - quiet;
+            HoldAll(sprites); int looked = UnityEditor.AssetDatabase.RepresentationCalls; var many = Build(v2: true); looked = UnityEditor.AssetDatabase.RepresentationCalls - looked - quiet;
+            Check(many.r.Succeeded && many.warning.Contains("7 load target(s)") && many.warning.Split("lsheet.png[s").Length == 6 && many.warning.Contains(" and 2 more: ") && looked == 5,
+                  $"T2f of seven, five are shown, and only those are looked up in their file (actual: {looked} lookups · {many.warning})");
+        }
+
+        // ── T3: no layout this package can use ──
+        Hold();
+        foreach (var (what, why, b) in new[]
+        {
+            ("nothing in the build history", "the editor's build history has no ContentLayout.json of it", Build(v2: true, history: false)),
+            ("a layout of another version", "ContentLayout.json' is version 4 — this package knows version 3", Build(v2: true, layout: 4)),
+            ("a layout of another manifest", "ContentLayout.json' is of another manifest (0123)", Build(v2: true, layoutOf: "0123")),
+        })
+            Check(b.r.Succeeded && b.warnings == 1 && b.warning.Contains(why) && b.warning.Contains("post-processors and partitioners get no Loadables") && b.r.Manifest != null && b.r.Manifest.Loadables == null && b.r.Manifest.RootAssets == null
+                  && b.r.Loadables.Count == 0 && b.r.BuiltNames.Count == 0 && Files(b.r) == Files(one.r),
+                  $"T3 {what}: the build succeeds with one warning that says why and what is missing, and the manifest keeps its files (actual: {b.r.Succeeded} · warnings {b.warnings} · loadables {b.r.Loadables.Count} · {b.warning})");
+        {
+            ContentDirectoryBuilder.SourceRoot = "Assets/C65"; ContentDirectoryBuilder.CatalogPath = "Assets/Cat65/Static65.asset"; ContentDirectoryBuilder.OutputPath = System.IO.Path.Combine(tmp, "static");
+            UnityEditor.BuildPipeline.ManifestVersion = 2; FakeEngine.IdsWithoutOid = true; UnityEditor.Build.BuildHistory.Records = false;
+            UnityEditor.Build.Reporting.BuildReport report = null; int w = Warn(() => report = ContentDirectoryBuilder.Build());
+            UnityEditor.BuildPipeline.ManifestVersion = 1; FakeEngine.IdsWithoutOid = false; UnityEditor.Build.BuildHistory.Records = true;
+            ContentDirectoryBuilder.ClearOverrides();
+            Check(report != null && report.summary.result == UnityEditor.Build.Reporting.BuildResult.Succeeded && w == 1 && Debug.LastWarning.Contains("lists no loadables"),
+                  $"T3b the static build warns once too (actual: {report?.summary.result} · warnings {w} · {Debug.LastWarning})");
+        }
+
+        // ── T4: the scenes are in the manifest itself ──
+        Hold(scene: "Assets/O65/os.unity");
+        var scene = Build(v2: true, history: false);
+        Check(!scene.r.Succeeded && scene.r.Errors.Count == 1 && scene.r.Errors[0].Contains("this build carries 1 scene(s) that 'Assets/Other65/O.asset' names") && scene.r.Errors[0].Contains("— scene 'os' (Assets/O65/os.unity): "),
+              $"T4 with no layout a scene another catalog names still fails the build (actual: {scene.r.Succeeded} · {Errs(scene.r)})");
+
+        // ── T5: the archives' names ──
+        Hold();
+        ContentArchivePacker.TestLimitBytes = 5;   // the stub's .cf is 2 bytes: at most two in an archive, so the names show where each key falls
+        var packed1 = Build(v2: false, ContentBuildSettings.ArchiveMode.Packed); var packed2 = Build(v2: true, ContentBuildSettings.ArchiveMode.Packed); var packed2b = Build(v2: true, ContentBuildSettings.ArchiveMode.Packed, history: false);
+        ContentArchivePacker.TestLimitBytes = null;
+        string Leaves(ContentBuildResult r) => string.Join(",", Array.FindAll(r.Archives, a => !a.Contains(".manifest-")));
+        Check(packed1.r.Succeeded && packed2.r.Succeeded && packed2b.r.Succeeded && packed1.r.Archives.Length >= 4 && Leaves(packed2.r) == Leaves(packed1.r) && Leaves(packed2b.r) == Leaves(packed1.r) && packed1.warnings == 0 && packed2.warnings == 0 && packed2b.warnings == 1,
+              $"T5 the same content packs into archives of the same names on both, with a layout and without one — only the manifest's archive differs (actual: {Leaves(packed1.r)} · {Leaves(packed2.r)} · {Leaves(packed2b.r)} · warnings {packed1.warnings}/{packed2.warnings}/{packed2b.warnings} · {packed2.warning})");
+
+        Hold();
+        FakeEngine.ClearProject(); ContentLinkEditorUtility.Invalidate();
+        UnityEditor.ScriptableSingleton<ContentBuildSettings>.ResetForTests(); ContentDirectoryBuilder.ClearOverrides();
+        if (System.IO.Directory.Exists(tmp)) System.IO.Directory.Delete(tmp, true);
+
+        // ── T10: the content format of another engine line ──
+        {
+            var app = Application.unityVersion; var editorTarget = ContentArchives.EditorTarget;
+            ContentArchives.EditorTarget = () => "StandaloneOSX";
+            string Why(string built, string engine, bool typeTrees = true)
+            {
+                Application.unityVersion = engine;
+                var index = new ContentArchives.Index { Profile = "P", Target = "StandaloneOSX", UnityVersion = built, TypeTrees = typeTrees, CatalogLayout = ContentCatalog.Layout };
+                return ContentArchives.CheckCompatible(index, out var why) ? "" : why;
+            }
+            string older = Why("6000.6.8f1", "6000.7.0f1"), olderBare = Why("6000.6.8f1", "6000.7.0f1", typeTrees: false), newer = Why("6000.7.0f1", "6000.6.8f1"), next = Why("6000.6.8f1", "6001.0.0f1"), alpha = Why("6000.6.8f1", "6000.7.0a1");
+            string patch = Why("6000.6.0f1", "6000.6.8f1"), later = Why("6000.7.0f1", "6000.8.0f1"), major = Why("6000.7.0f1", "6001.0.0f1"), same = Why("6000.7.0f1", "6000.7.0f1");
+            ContentArchives.EditorTarget = editorTarget; Application.unityVersion = app;
+            Check(older == "it was built by 6000.6.8f1, whose content format this engine (6000.7.0f1) does not read — rebuild it with this engine's editor" && olderBare.Contains("built without type trees by 6000.6.8f1") && next.Contains("content format") && alpha.Contains("content format"),
+                  $"T10 content of 6000.6 is refused from 6000.7 on, with or without type trees — the engine throws on it (actual: \"{older}\" · \"{olderBare}\" · \"{next}\" · \"{alpha}\")");
+            Check(newer.Contains("built by a newer engine (6000.7.0f1)") && patch == "" && later == "" && major == "" && same == "",
+                  $"T10b (control) 6000.7 content on 6000.6 is a newer engine's as before; within one format an older engine's content loads (actual: \"{newer}\" · \"{patch}\" · \"{later}\" · \"{major}\" · \"{same}\")");
+        }
+    }
+
+    /// <summary>66) IMP022 — on 6000.7 the engine serves an asset's file from the most recently registered directory that carries it: unregistering that one lets the engine have it back only once nothing it may have served is held.</summary>
+    static void Section66()
+    {
+        Console.WriteLine("66) IMP022 Unity 6000.7 — a directory that may have served another's assets is let go of once they are released");
+        const int S = 966001, O = 966002, KB = 966003, JB = 966004, SC = 966010;
+        var shared = new Texture2D { name = "shared" }; var only = new Texture2D { name = "only" }; var kb = new Texture2D { name = "kb" }; var jb = new Texture2D { name = "jb" };
+        var app = Application.unityVersion; var editorTarget = ContentArchives.EditorTarget;
+        ContentArchives.EditorTarget = () => "StandaloneOSX";
+        var tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "clink-66-" + Guid.NewGuid().ToString("N"));
+        ContentCatalog Cat(params (string name, int id)[] es)
+        {
+            var c = ScriptableObject.CreateInstance<ContentCatalog>();
+            var l = new System.Collections.Generic.List<ContentCatalog.Entry>();
+            foreach (var (n, id) in es) l.Add(new() { name = n, id = new LoadableObjectId { value = id } });
+            c.EditorSetEntries(l.ToArray());
+            return c;
+        }
+        // G is the base; K and J are locales whose own assets use the base's "shared": they carry its file, and no catalog of theirs names it
+        void Fresh(string engine = "6000.7.0f1")
+        {
+            Application.unityVersion = engine;
+            FakeEngine.Registered.Clear(); FakeEngine.LoadedScenes.Clear(); FakeEngine.ScenesInFlight.Clear(); FakeEngine.PendingLoads.Clear();
+            Init(typeof(ContentService), "ResetStatics"); Init(typeof(ContentScope), "ResetStatics");
+            FakeEngine.ClearProject(); FakeEngine.RegisterOrder.Clear(); FakeEngine.Assets.Clear(); FakeEngine.IdDir.Clear(); FakeEngine.Dirs.Clear(); FakeEngine.SceneDir.Remove(SC);
+            FakeEngine.Refs.Clear(); FakeEngine.RefsAway.Clear(); FakeEngine.AlsoIn.Clear(); FakeEngine.BuildNameOf.Clear(); FakeEngine.Mounts.Clear(); FakeEngine.Namespaces.Clear(); FakeEngine.RegisterCalls = 0;
+            ContentService.SceneContainsFallback = null; ContentService.SceneFallback = null; ContentService.SceneResultFallback = null;
+            ContentService.NameFallback = null; ContentService.RefFallback = null; ContentService.DirectoryFallback = null; ContentService.SceneLoadsInFlightFallback = null;
+            FakeEngine.Assets[S] = shared; FakeEngine.Assets[O] = only; FakeEngine.Assets[KB] = kb; FakeEngine.Assets[JB] = jb;
+            FakeEngine.IdDir[S] = "G66"; FakeEngine.IdDir[O] = "G66"; FakeEngine.IdDir[KB] = "K66"; FakeEngine.IdDir[JB] = "J66";
+            FakeEngine.AlsoIn[S] = new System.Collections.Generic.List<string> { "K66", "J66" };
+            FakeEngine.Dirs["G66"] = new ScriptableObject[] { Cat(("shared", S), ("only", O), ("flag", O)) };
+            FakeEngine.Dirs["K66"] = new ScriptableObject[] { Cat(("flag", KB)) };
+            FakeEngine.Dirs["J66"] = new ScriptableObject[] { Cat(("flag", JB)) };
+        }
+        string threw = null;
+        bool Unreg(int d, bool force = false) { threw = null; try { return ContentService.UnregisterDirectory(d, force); } catch (Exception e) { threw = e.Message; return false; } }
+        int Reg(string path) { threw = null; try { return ContentService.RegisterDirectory(path); } catch (Exception e) { threw = e.GetType().Name + ": " + e.Message; return -2; } }
+        bool In(string path) => FakeEngine.Registered.Contains(path);
+        var info = new System.Collections.Generic.List<ContentService.ReleasingInfo>();
+        string Releasing() { ContentService.SnapshotReleasing(info); var l = new System.Collections.Generic.List<string>(); foreach (var i in info) l.Add(System.IO.Path.GetFileName(i.Path) + ":" + i.Holders); return string.Join(",", l); }
+        void Drop(params AssetHandle<Texture2D>[] hs) { foreach (var h in hs) h.Dispose(); Tick(); }
+
+        // ── the base's asset loaded since the locale was registered holds it back; its names go at once ──
+        Fresh();
+        Reg("G66"); int k = Reg("K66");
+        var h = ContentService.Acquire<Texture2D>("shared");
+        bool u = Unreg(k); bool held = In("K66"); string why = threw;
+        var flag = ContentService.Acquire<Texture2D>("flag");
+        bool baseName = flag.Asset == only; string during = Releasing();
+        Drop(flag); bool still = In("K66");
+        Drop(h);
+        Check(u && why == null && held && baseName && during == "K66:2" && still && !In("K66") && Releasing() == "" && In("G66"),
+              $"S1 the locale's names go at once, the engine keeps it until the base's asset is released, then it goes in that Collect ({u} · held {held} · {why} · base name {baseName} · '{during}' · {still} → {In("K66")})");
+
+        // ── only what was loaded since ──
+        Fresh();
+        Reg("G66"); h = ContentService.Acquire<Texture2D>("shared"); k = Reg("K66");
+        u = Unreg(k);
+        Check(u && threw == null && !In("K66") && h.IsValid, $"S2 (control) an asset loaded before the locale was registered does not hold it: it goes at once ({u} · {threw} · {In("K66")})");
+        Drop(h);
+
+        // ── another locale's own asset ──
+        Fresh();
+        Reg("G66"); k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared"); Unreg(k);
+        Reg("J66"); flag = ContentService.Acquire<Texture2D>("flag"); held = In("K66");
+        Drop(h);
+        Check(held && flag.Asset == jb && !In("K66"), $"S3 an asset of a locale registered after it does not hold it: that one's files come from itself or later ({held} · {flag.Asset?.name} → {In("K66")})");
+        Drop(flag);
+
+        // ── T26: a load in flight ──
+        Fresh();
+        Reg("G66"); k = Reg("K66");
+        var op = ContentService.AcquireAsync<Texture2D>("shared");
+        u = Unreg(k); why = threw; held = In("K66");
+        FakeEngine.CompleteLoads(); Tick(); h = op.GetResult();
+        Check(u && why == null && held && h.IsValid && h.Asset == shared && In("K66"), $"T26 a base load in flight holds it, and ends well ({u} · {why} · {held} · {h.IsValid})");
+        Drop(h); bool gone = !In("K66");
+        k = Reg("K66");
+        var cts = new CancellationTokenSource(); var cancelled = ContentService.AcquireAsync<Texture2D>("shared", cts.Token);
+        u = Unreg(k); why = threw; cts.Cancel(); Tick(); held = In("K66");
+        try { cancelled.GetResult(); } catch (OperationCanceledException) { }
+        FakeEngine.CompleteLoads(); Tick(); Tick();
+        Check(gone && u && why == null && held && !In("K66") && Ref(S) == 0, $"T26b … a cancelled one too, until the engine has finished it ({gone} · {u} · {why} · {held} → {In("K66")})");
+
+        // ── T27: a load started while it is being released ──
+        Fresh();
+        Reg("G66"); k = Reg("K66");
+        h = ContentService.Acquire<Texture2D>("only"); u = Unreg(k); held = In("K66");
+        var h2 = ContentService.Acquire<Texture2D>("shared");   // the engine serves it from K66
+        Drop(h); still = In("K66"); bool alive = h2.Asset == shared && FakeEngine.AwayRefs(S) == 1;
+        Drop(h2);
+        Check(u && held && still && alive && !In("K66"), $"T27 a base asset loaded while the locale is being released may come from it, and holds it too ({u} · {held} · {still} · {alive} → {In("K66")})");
+
+        // ── T28: two locales in a row ──
+        foreach (bool firstFirst in new[] { true, false })
+        {
+            Fresh();
+            Reg("G66"); k = Reg("K66");
+            var a = ContentService.Acquire<Texture2D>("shared");                                 // from K66
+            int j = Reg("J66");
+            var b = ContentService.Acquire<Texture2D>(new LoadableObjectId { value = S });       // another slot of the same asset: from J66
+            int from = FakeEngine.RefsAway.TryGetValue((S, "J66"), out var n) ? n : 0;
+            bool uj = Unreg(j), uk = Unreg(k);
+            Debug.LastError = "";
+            if (firstFirst) Drop(a); else Drop(b);
+            bool oneLeft = (firstFirst ? b : a).Asset == shared && In(firstFirst ? "J66" : "K66"); string mid = Releasing(), err = Debug.LastError;
+            if (firstFirst) Drop(b); else Drop(a);
+            Check(uj && uk && from == 1 && oneLeft && err == "" && !In("K66") && !In("J66") && Releasing() == "",
+                  $"T28 one asset served by two locales, the {(firstFirst ? "earlier" : "later")} one's released first: neither is let go of under the other holder, both are in the end ({uj} · {uk} · from J66 {from} · {oneLeft} · '{mid}' · '{err}')");
+        }
+
+        // ── T29: the same content again ──
+        Fresh();
+        Reg("G66"); k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared"); Unreg(k);
+        int j2 = Reg("J66"), calls = FakeEngine.RegisterCalls;
+        int k2 = Reg("K66"); why = threw;
+        flag = ContentService.Acquire<Texture2D>("flag");
+        Check(k2 > j2 && why == null && FakeEngine.RegisterCalls == calls && flag.Asset == kb && Releasing() == "" && !Unreg(k) && In("K66"),
+              $"T29 registering it again takes it back: a new id, its names the latest, no second registration, and the old id is dead ({k} → {k2} · {why} · calls {calls} → {FakeEngine.RegisterCalls} · {flag.Asset?.name})");
+        Drop(flag);
+        u = Unreg(k2); held = In("K66"); Drop(h);
+        Check(u && held && !In("K66"), $"T29b … and unregistered again it waits for the same asset as before ({u} · {held} → {In("K66")})");
+
+        // ── T30 · T31: another build of it ──
+        Fresh();
+        System.IO.Directory.CreateDirectory(tmp);
+        var flat = System.IO.Path.Combine(tmp, "flat"); System.IO.Directory.CreateDirectory(flat);
+        var hashFile = System.IO.Path.Combine(flat, "BuildManifestHash.txt"); System.IO.File.WriteAllText(hashFile, "aaaa");
+        FakeEngine.Dirs[flat] = new ScriptableObject[] { Cat(("flag", KB)) }; FakeEngine.IdDir[KB] = flat; FakeEngine.AlsoIn[S] = new System.Collections.Generic.List<string> { flat };
+        Reg("G66"); k = Reg(flat); h = ContentService.Acquire<Texture2D>("shared"); Unreg(k);
+        System.IO.File.WriteAllText(hashFile, "bbbb");
+        int r1 = Reg(flat); string t1 = threw;
+        Drop(h); int r2 = Reg(flat);
+        Check(r1 == -2 && t1.StartsWith("InvalidOperationException") && t1.Contains("another build") && t1.Contains("\n    shared") && r2 >= 0 && threw == null,
+              $"T30 another build in the same folder is refused, naming what holds the old one, and registers once that is released ({r1} · '{t1?.Replace("\n", " ")}' · {r2})");
+        Fresh();
+        FakeEngine.BuildNameOf["K66"] = "K66"; FakeEngine.BuildNameOf["new/K66"] = "K66"; FakeEngine.Dirs["new/K66"] = new ScriptableObject[] { Cat(("flag", KB)) };
+        Reg("G66"); k = Reg("K66");
+        Reg("new/K66"); string plain = threw;
+        h = ContentService.Acquire<Texture2D>("shared"); Unreg(k);
+        r1 = Reg("new/K66"); t1 = threw; Drop(h); r2 = Reg("new/K66");
+        Check(plain == "InvalidOperationException: Failed to register content directory from manifest" && r1 == -2 && t1.Contains(plain) && t1.Contains("K66 — held by:\n    shared") && r2 >= 0,
+              $"T31 another build of the name in another folder: the engine's refusal says what holds the old one — and is the engine's own when nothing is being released ('{plain}' · '{t1?.Replace("\n", " ")}' · {r2})");
+
+        // ── T37 · T39 · T41: registered right after the last holder's release, before the frame's Collect ──
+        foreach (int delay in new[] { 0, 5 })
+        {
+            Fresh(); ContentService.ReleaseDelayFrames = delay;
+            System.IO.File.WriteAllText(hashFile, "aaaa");
+            FakeEngine.Dirs[flat] = new ScriptableObject[] { Cat(("flag", KB)) }; FakeEngine.IdDir[KB] = flat; FakeEngine.AlsoIn[S] = new System.Collections.Generic.List<string> { flat };
+            Reg("G66"); k = Reg(flat); h = ContentService.Acquire<Texture2D>("shared"); Unreg(k);
+            System.IO.File.WriteAllText(hashFile, "bbbb"); calls = FakeEngine.RegisterCalls;
+            h.Dispose(); r1 = Reg(flat); t1 = threw;
+            Check(r1 >= 0 && t1 == null && FakeEngine.RegisterCalls == calls + 1 && Releasing() == "" && Ref(S) == 0 && In(flat),
+                  $"T37 another build in the same folder registers right after the release, ReleaseDelayFrames {delay} ({r1} · '{t1?.Replace("\n", " ")}' · calls {calls} → {FakeEngine.RegisterCalls})");
+
+            Fresh();
+            FakeEngine.BuildNameOf["K66"] = "K66"; FakeEngine.BuildNameOf["new/K66"] = "K66"; FakeEngine.Dirs["new/K66"] = new ScriptableObject[] { Cat(("flag", KB)) };
+            Reg("G66"); k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared"); Unreg(k); calls = FakeEngine.RegisterCalls;
+            h.Dispose(); r1 = Reg("new/K66"); t1 = threw;
+            Check(r1 >= 0 && t1 == null && FakeEngine.RegisterCalls == calls + 1 && !In("K66") && In("new/K66"),
+                  $"T39 … and so does another build of the name in another folder, ReleaseDelayFrames {delay} ({r1} · '{t1?.Replace("\n", " ")}' · calls {calls} → {FakeEngine.RegisterCalls})");
+
+            Fresh();
+            Reg("G66"); k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared"); Unreg(k); calls = FakeEngine.RegisterCalls;
+            h.Dispose(); r1 = Reg("K66"); Tick();
+            Check(r1 > k && threw == null && FakeEngine.RegisterCalls == calls && In("K66") && Releasing() == "",
+                  $"T41 (control) the same build then is taken back, not registered again, ReleaseDelayFrames {delay} ({k} → {r1} · {threw} · calls {calls} → {FakeEngine.RegisterCalls})");
+            ContentService.ReleaseDelayFrames = 0;
+        }
+
+        // ── T32: diagnostics ──
+        Fresh();
+        Reg("G66"); k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared");
+        string before = ContentScope.DumpTree(); int logs = Debug.Logs, errs = Debug.Errors; Debug.LastError = "";
+        Unreg(k); string dump = ContentScope.DumpTree(), snap = Releasing(); bool quiet = Debug.Logs == logs && Debug.Errors == errs;
+        Drop(h);
+        Check(!before.Contains("being released") && dump.Contains("Directories being released:\n  K66 — held by:\n    shared") && snap == "K66:1" && quiet && Releasing() == "" && ContentScope.DumpTree() == before,
+              $"T32 SnapshotReleasing and DumpTree show it while it waits, and nothing is logged ('{snap}' · quiet {quiet} · '{dump.Replace("\n", " ")}')");
+
+        // ── T33 · T30: a packed one, forced ──
+        Fresh();
+        var opt = new ContentRemoteOptions { CacheRoot = tmp }; var folder = System.IO.Path.Combine(tmp, "Main"); System.IO.Directory.CreateDirectory(folder);
+        var mount = "ns:/" + ContentArchives.NamespaceFor(folder) + "/" + ContentArchives.MountPrefix + "/";
+        void Pack(string hash)
+        {
+            var file = "Main.all-" + hash + ".archive"; System.IO.File.WriteAllBytes(System.IO.Path.Combine(folder, file), new byte[] { 1 });
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, ContentArchives.IndexFile), JsonUtility.ToJson(new ContentArchives.Index { Profile = "Main", Target = "StandaloneOSX", UnityVersion = "6000.7.0f1", Compression = "LZ4", MaxArchiveMB = 20, Archives = new[] { new ContentArchives.Archive { File = file, Bytes = 1, InputBytes = 1, Md5 = new string(hash[0], 32) } } }));
+        }
+        int RegPacked() { threw = null; try { return ContentService.RegisterPackedDirectoryAsync(folder).GetAwaiter().GetResult(); } catch (Exception e) { threw = e.GetType().Name + ": " + e.Message; return -2; } }
+        int Mounted() { int c = 0; foreach (var m in FakeEngine.Mounts) if (m.Mounted) ++c; return c; }
+        Pack("1111");
+        FakeEngine.Dirs[mount] = new ScriptableObject[] { Cat(("flag", KB)) }; FakeEngine.IdDir[KB] = mount; FakeEngine.AlsoIn[S] = new System.Collections.Generic.List<string> { mount };
+        Reg("G66"); k = RegPacked(); h = ContentService.Acquire<Texture2D>("shared");
+        u = Unreg(k, force: true); why = threw; held = In(mount) && Mounted() == 1 && h.Asset == shared;
+        bool mountedFile = ContentService.IsMountedFile(System.IO.Path.Combine(folder, "Main.all-1111.archive"));
+        Debug.Verbose = false; Debug.LastError = ""; bool cleared = ContentRemote.ClearCache("Main", opt); string clearWhy = Debug.LastError; Debug.Verbose = true;
+        Check(u && why == null && held && mountedFile && !cleared && clearWhy.Contains("not cleared") && clearWhy.Contains("shared") && System.IO.Directory.Exists(folder),
+              $"T33 force does not hurry it: a packed one keeps its mounts and its files, and ClearCache refuses, naming what holds it ({u} · {why} · {held} · {mountedFile} · '{clearWhy.Replace("\n", " ")}')");
+        k2 = RegPacked(); why = threw; int mounts = FakeEngine.Mounts.Count; flag = ContentService.Acquire<Texture2D>("flag"); bool back = flag.Asset == kb; Drop(flag);
+        u = Unreg(k2); Pack("2222"); r1 = RegPacked(); t1 = threw;
+        Check(k2 > k && why == null && mounts == 1 && back && u && r1 == -2 && t1.Contains("another build") && t1.Contains("\n    shared") && Mounted() == 1,
+              $"T30b a packed one is taken back as it is mounted; after an update of its folder it is refused, and nothing is mounted over it ({k2} · {why} · mounts {mounts} · {back} · '{t1?.Replace("\n", " ")}')");
+        Drop(h); bool unmounted = Mounted() == 0 && !In(mount);
+        r2 = RegPacked();
+        Check(unmounted && r2 >= 0 && Mounted() == 1, $"T30c once its holder is released it is unmounted, and the update registers ({unmounted} · {r2} · {threw})");
+        Unreg(r2);
+
+        // ── T38 · T40: the same for a packed one, and for its cache ──
+        Fresh(); Pack("1111");
+        FakeEngine.Dirs[mount] = new ScriptableObject[] { Cat(("flag", KB)) }; FakeEngine.IdDir[KB] = mount; FakeEngine.AlsoIn[S] = new System.Collections.Generic.List<string> { mount };
+        Reg("G66"); k = RegPacked(); h = ContentService.Acquire<Texture2D>("shared"); Unreg(k); Pack("2222");
+        h.Dispose(); r1 = RegPacked(); t1 = threw; mounts = Mounted(); mountedFile = ContentService.IsMountedFile(System.IO.Path.Combine(folder, "Main.all-2222.archive"));
+        Check(r1 >= 0 && t1 == null && mounts == 1 && mountedFile && Releasing() == "", $"T38 an update of a packed one registers right after the release, the old archives unmounted first ({r1} · '{t1?.Replace("\n", " ")}' · mounted {mounts} · {mountedFile})");
+        h = ContentService.Acquire<Texture2D>("shared"); Unreg(r1);
+        Debug.Verbose = false; Debug.LastError = ""; bool whileHeld = ContentRemote.ClearCache("Main", opt); clearWhy = Debug.LastError; Debug.Verbose = true;
+        ContentService.ReleaseDelayFrames = 5; h.Dispose(); errs = Debug.Errors; cleared = ContentRemote.ClearCache("Main", opt); ContentService.ReleaseDelayFrames = 0;
+        Check(!whileHeld && clearWhy.Contains("\n    shared") && cleared && Debug.Errors == errs && Mounted() == 0 && !System.IO.Directory.Exists(folder),
+              $"T40 ClearCache refuses while it is held, and clears right after the release, whatever ReleaseDelayFrames says ({whileHeld} · {cleared} · mounted {Mounted()} · {System.IO.Directory.Exists(folder)})");
+
+        // ── T34: a scene both carry · the end of a session ──
+        Fresh();
+        ContentCatalog WithScene(params (string name, int id)[] es) { var c = Cat(es); c.EditorSetScenes(new[] { new ContentCatalog.SceneEntry { name = "World", id = SceneId(SC) } }); return c; }
+        FakeEngine.Dirs["G66"] = new ScriptableObject[] { WithScene(("shared", S)) }; FakeEngine.Dirs["K66"] = new ScriptableObject[] { WithScene(("flag", KB)) };
+        FakeEngine.SceneDir[SC] = "K66"; FakeEngine.SceneNames[SC] = "World";   // the engine opens it from the later one
+        SceneManager.Open(NewScene(6601, "Boot66"));
+        Reg("G66"); k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared"); u = Unreg(k);
+        Debug.LastError = "";
+        var sceneOp = ContentService.LoadSceneAsync("World");
+        Drop(h); bool flying = In("K66"); string flyErr = Debug.LastError;
+        FakeEngine.CompleteLoads(); var scene = sceneOp.GetResult(); Tick(); bool open = In("K66"); string openErr = Debug.LastError;
+        SceneManager.UnloadScene(scene); Tick();
+        Check(u && scene.IsValid() && flying && open && flyErr == "" && openErr == "" && !In("K66"),
+              $"T34 a scene both carry, opened while the locale is being released, holds it — loading and open ({u} · loading {flying} '{flyErr}' · open {open} '{openErr}' → {In("K66")})");
+
+        k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared"); Unreg(k);
+        FakeEngine.FailNextSceneLoad = true; sceneOp = ContentService.LoadSceneAsync("World");
+        Drop(h); flying = In("K66");
+        Debug.Verbose = false; FakeEngine.CompleteLoads(); bool none = !sceneOp.GetResult().IsValid(); Debug.Verbose = true; Tick();
+        Check(flying && none && !In("K66"), $"T34d … a load of it that brings no scene holds it only until it has ended ({flying} · {none} → {In("K66")})");
+
+        k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared"); Unreg(k);
+        Debug.Verbose = false; ContentService.Shutdown(); Debug.Verbose = true;
+        Check(!In("K66") && !In("G66") && Releasing() == "", $"T34b the end of a session releases the leases, then it ({In("K66")} · {In("G66")} · '{Releasing()}')");
+
+        Fresh();
+        FakeEngine.Dirs["G66"] = new ScriptableObject[] { WithScene(("shared", S)) }; FakeEngine.Dirs["K66"] = new ScriptableObject[] { WithScene(("flag", KB)) };
+        FakeEngine.SceneDir[SC] = "K66"; SceneManager.Open(NewScene(6601, "Boot66"));
+        Reg("G66"); k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared"); Unreg(k);
+        scene = Run(ContentService.LoadSceneAsync("World"));
+        Debug.Verbose = false; Debug.LastError = ""; ContentService.Shutdown(); string endErr = Debug.LastError; Debug.Verbose = true;
+        bool left = In("K66") && Releasing() == "K66:0";
+        SceneManager.UnloadScene(scene);
+        Debug.Verbose = false; Init(typeof(ContentService), "ResetStatics"); Debug.Verbose = true;
+        Check(left && endErr == "" && FakeEngine.Registered.Count == 0 && Releasing() == "", $"T34c … with its scene still open it is left for the next session, which lets it go ({left} · '{endErr}' · {FakeEngine.Registered.Count} · '{Releasing()}')");
+
+        Fresh();
+        FakeEngine.Dirs["G66"] = new ScriptableObject[] { WithScene(("shared", S)) };   // only the base carries the scene
+        FakeEngine.SceneDir[SC] = "G66"; SceneManager.Open(NewScene(6601, "Boot66"));
+        Reg("G66"); k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared"); u = Unreg(k);
+        Debug.LastError = ""; sceneOp = ContentService.LoadSceneAsync("World");
+        Drop(h); flying = In("K66"); snap = Releasing(); flyErr = Debug.LastError;   // the stub's engine throws where the real one crashes
+        FakeEngine.CompleteLoads(); scene = sceneOp.GetResult(); Tick();
+        Check(u && scene.IsValid() && flying && snap == "K66:1" && flyErr == "" && !In("K66") && Releasing() == "",
+              $"T34e a scene load of another directory keeps the engine from letting go of it, until that load has ended ({u} · {flying} · '{snap}' · '{flyErr}' → {In("K66")})");
+        SceneManager.UnloadScene(scene); Tick();
+
+        // ── T35: 6000.6 · the cost ──
+        Fresh("6000.6.8f1");
+        FakeEngine.AlsoIn.Clear();   // 6000.6 loads the base's asset from the base
+        Reg("G66"); k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared");
+        u = Unreg(k);
+        Check(u && threw == null && !In("K66") && Releasing() == "", $"T35 (control) on 6000.6 it goes at once, as before ({u} · {threw} · {In("K66")})");
+        Drop(h);
+        Fresh();
+        Reg("G66"); ContentService.Collect();
+        long Cost() { long a = GC.GetAllocatedBytesForCurrentThread(); for (int i = 0; i < 2000; ++i) ContentService.Collect(); return GC.GetAllocatedBytesForCurrentThread() - a; }
+        Cost(); long idle = Cost();
+        k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared"); Unreg(k); ContentService.Collect(); long waiting = Cost();
+        Check(idle < 2000 && waiting < 2000, $"T35b 2,000 Collects allocate nothing, with none and with one being released ({idle} B · {waiting} B)");
+        Drop(h);
+
+        // ── T43 ~ T45 · T48: a directory taken back is in its old place with the engine, though its names are the latest ──
+        {
+            const int X = 966005;
+            var xt = new Texture2D { name = "x" };
+            void Two(bool revive, out int p, out int q, out AssetHandle<Texture2D> hold)
+            {
+                Fresh();
+                FakeEngine.Assets[X] = xt; FakeEngine.IdDir[X] = "P66"; FakeEngine.AlsoIn[X] = new System.Collections.Generic.List<string> { "Q66" };
+                FakeEngine.AlsoIn[S] = new System.Collections.Generic.List<string> { "P66" };
+                FakeEngine.Dirs["P66"] = new ScriptableObject[] { Cat(("px", X)) }; FakeEngine.Dirs["Q66"] = new ScriptableObject[] { Cat(("qx", X)) };
+                Reg("G66"); p = Reg("P66"); hold = ContentService.Acquire<Texture2D>("shared"); q = Reg("Q66");
+                if (revive) { Unreg(p); p = Reg("P66"); }
+            }
+            string Case(bool revive, string how, bool first, bool force)
+            {
+                Two(revive, out int p, out int q, out var hold);
+                var x = how == "id" ? ContentService.Acquire<Texture2D>(new LoadableObjectId { value = X }) : ContentService.Acquire<Texture2D>(how);
+                Debug.Verbose = false; bool ok = Unreg(first ? p : q, force); string t = threw; Debug.Verbose = true;
+                string r = $"{ok} valid {x.IsValid} [{Releasing()}] {t}";
+                if (x.IsValid) x.Dispose(); hold.Dispose(); Tick();
+                return r + $" → P {In("P66")} Q {In("Q66")}";
+            }
+            string differ = ""; int cases = 0;
+            foreach (var how in new[] { "qx", "px", "id" }) foreach (bool first in new[] { true, false }) foreach (bool force in new[] { false, true })
+            {
+                string never = Case(false, how, first, force), taken = Case(true, how, first, force); ++cases;
+                if (never != taken) differ += $"\n      {how} · {(first ? "P" : "Q")} · force {force}: {never} | {taken}";
+            }
+            Check(cases == 12 && differ == "", $"T43 a directory taken back is let go of, refused and forced as one never unregistered ({cases}){differ}");
+
+            Two(true, out int p4, out int q4, out var hold4);
+            var x4 = ContentService.Acquire<Texture2D>("qx");
+            Debug.Verbose = false; u = Unreg(p4); Debug.Verbose = true; why = threw; string mid4 = Releasing();
+            Drop(hold4); gone = !In("P66"); alive = x4.IsValid && x4.Asset == xt && In("Q66");
+            Check(u && why == null && mid4 == "P66:1" && gone && alive, $"T44 unregistered while the later directory's asset is held it waits for the base's alone, then goes ({u} · {why} · '{mid4}' · gone {gone} · {alive})");
+            x4.Dispose(); Tick();
+
+            Two(false, out int p5, out int q5, out var hold5); Unreg(p5); Drop(hold5); bool out5 = !In("P66");
+            p5 = Reg("P66"); var x5 = ContentService.Acquire<Texture2D>("qx"); bool from5 = FakeEngine.ServingDir(X) == "P66";
+            Debug.Verbose = false; Debug.LastError = ""; bool ref5 = !Unreg(p5); string err5 = Debug.LastError; Debug.Verbose = true;
+            Check(out5 && from5 && ref5 && threw == null && err5.Contains("a name of 'Q66'"), $"T45 (control) registered anew after the engine let it go, it gives the asset and is refused ({out5} · {from5} · {ref5} · '{err5.Replace("\n", " ")}')");
+            x5.Dispose(); Tick();
+
+            Two(true, out int p6, out int q6, out var hold6); var x6 = ContentService.Acquire<Texture2D>("px");
+            Debug.Verbose = false; Debug.LastError = ""; Unreg(q6); string err6 = Debug.LastError; Debug.Verbose = true;
+            Check(err6.Contains("px refs=1 status=Loaded — a name of 'P66', loaded from this directory: the engine registered it later, and it carries the same asset"), $"T48 the refusal does not say the app registered it after one it took back ('{err6.Replace("\n", " ")}')");
+            x6.Dispose(); hold6.Dispose(); Tick();
+        }
+
+        // ── T46: a registration that fails for another reason ──
+        Fresh();
+        Reg("G66"); Reg("G66"); plain = threw;
+        k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared"); Unreg(k);
+        Reg("G66"); t1 = threw; Drop(h);
+        Check(plain.EndsWith("already registered: G66") && t1.StartsWith(plain + "\n[ContentLink] if this is another build of one of the directories below") && t1.Contains("K66 — held by:\n    shared"),
+              $"T46 a registration refused for another reason is not told to wait for the one being released ('{t1?.Replace("\n", " ")}')");
+
+        // ── T47: looking at them again, with a content scene open ──
+        Fresh();
+        {
+            FakeEngine.Dirs["G66"] = new ScriptableObject[] { WithScene(("shared", S)) };
+            FakeEngine.Dirs["K66"] = new ScriptableObject[] { SceneCatalog("K66", ("Other", 966011), ("Other2", 966012)) };
+            FakeEngine.SceneDir[SC] = "G66"; SceneManager.Open(NewScene(6601, "Boot66"));
+            Reg("G66"); k = Reg("K66"); h = ContentService.Acquire<Texture2D>("shared"); Unreg(k);
+            scene = Run(ContentService.LoadSceneAsync("World"));
+            var look = (Action)typeof(ContentService).GetMethod("ReleaseDirectories", BindingFlags.Static | BindingFlags.NonPublic).CreateDelegate(typeof(Action));
+            long Look() { long a = GC.GetAllocatedBytesForCurrentThread(); for (int i = 0; i < 2000; ++i) look(); return GC.GetAllocatedBytesForCurrentThread() - a; }
+            Look(); long looked = Look();
+            Check(ContentService.LoadedSceneCount == 1 && Releasing() == "K66:1" && looked < 2000, $"T47 looking 2,000 times at what holds one, a content scene open, allocates nothing ({ContentService.LoadedSceneCount} · {Releasing()} · {looked} B)");
+            SceneManager.UnloadScene(scene); Drop(h);
+        }
+
+        Fresh(app);
+        Application.unityVersion = app; ContentArchives.EditorTarget = editorTarget;
+        FakeEngine.Registered.Clear(); FakeEngine.RegisterOrder.Clear(); FakeEngine.AlsoIn.Clear(); FakeEngine.LoadedScenes.Clear(); FakeEngine.SceneDir.Remove(SC); FakeEngine.SceneNames.Remove(SC);
+        Init(typeof(ContentService), "ResetStatics"); Init(typeof(ContentScope), "ResetStatics");
+        System.IO.Directory.Delete(tmp, true);
+    }
+
+    /// <summary>67) IMP023 — entering Play Mode with the editor simulation on: a content root is read once, at the first registration, and its files are kept until the project changes.</summary>
+    static void Section67()
+    {
+        Console.WriteLine("67) IMP023 the cost of entering Play Mode — a root is read once, and again only after the project changed");
+        const string R = "Assets/Big67", Other = "Assets/Other67", Out = "Build/Content/Big67", OutOther = "Build/Content/Other67";
+        ContentBuildSettings.Profile big = null;
+        ContentCatalog Cat(string path, string root, params (string name, Object asset)[] es)
+        {
+            var c = ScriptableObject.CreateInstance<ContentCatalog>();
+            var l = new System.Collections.Generic.List<ContentCatalog.Entry>();
+            foreach (var (n, a) in es) l.Add(new() { name = n, id = UnityEditor.LoadableObjectIdEditorUtility.CreateLoadableObjectId(a) });
+            c.EditorSetEntries(l.ToArray()); c.EditorSetSourceRoot(root);
+            if (path != null) FakeEngine.AddProjectAsset(path, c);
+            return c;
+        }
+        Texture2D Add(string path, string name) { var t = new Texture2D { name = name }; FakeEngine.AddProjectAsset(path, t); FakeEngine.Assets[FakeEngine.ObjectIdOf[t]] = t; return t; }
+        void Remove(string path) { var o = FakeEngine.MainAssetAt[path]; FakeEngine.MainAssetAt.Remove(path); FakeEngine.PathOf.Remove(o); FakeEngine.SubAssetsAt.Remove(path); FakeEngine.SceneIdOfPath.Remove(path); }
+        void Changed() => UnityEditor.EditorApplication.RaiseProjectChanged();
+        void Fresh()
+        {
+            FakeEngine.Registered.Clear(); FakeEngine.LoadedScenes.Clear(); FakeEngine.PendingLoads.Clear(); FakeEngine.Dirs.Clear(); FakeEngine.Refs.Clear();
+            Init(typeof(ContentService), "ResetStatics"); Init(typeof(ContentScope), "ResetStatics");
+            FakeEngine.ClearProject(); FakeEngine.Folders.Add("Assets/Cat"); FakeEngine.Assets.Clear(); FakeEngine.IdDir.Clear();
+            UnityEditor.ScriptableSingleton<ContentBuildSettings>.ResetForTests(); ContentDirectoryBuilder.ClearOverrides();
+            UnityEditor.EditorApplication.isPlaying = false; FakeEngine.EditorServesAnyId = true;
+            ContentLinkEditorUtility.Invalidate(); ContentLinkSimulation.Drop(); ContentLinkSimulation.Enabled = true;
+            Init(typeof(ContentLinkEditorUtility), "Install"); Init(typeof(ContentLinkSimulation), "Install");   // as a domain load does: a project change reaches the simulation through the utility too
+            var a = Add(R + "/a.png", "a"); Add(R + "/b.png", "b"); Add(Other + "/o.png", "o");
+            Cat("Assets/Cat/big67.asset", R, ("a", a));   // the project's catalog: it carries a only
+            big = ContentBuildSettings.instance.Add("Big67"); big.SourceRoot = R; big.OutputPath = Out;
+            var other = ContentBuildSettings.instance.Add("Other67"); other.SourceRoot = Other; other.OutputPath = OutOther;
+            ContentBuildSettings.instance.MarkDirty();
+            ContentLinkEditorUtility.LoadCatalogs();
+        }
+        // One Play as the editor runs it with domain reload off: the boot script's Awake comes before EnteredPlayMode (measured on 6000.6 and 6000.7)
+        void Enter(Action boot = null)
+        {
+            UnityEditor.EditorApplication.RaisePlayModeStateChanged(UnityEditor.PlayModeStateChange.ExitingEditMode);
+            UnityEditor.EditorApplication.isPlaying = true;
+            boot?.Invoke();
+            UnityEditor.EditorApplication.RaisePlayModeStateChanged(UnityEditor.PlayModeStateChange.EnteredPlayMode);
+        }
+        void Exit()
+        {
+            UnityEditor.EditorApplication.RaisePlayModeStateChanged(UnityEditor.PlayModeStateChange.ExitingPlayMode);
+            UnityEditor.EditorApplication.isPlaying = false;
+            FakeEngine.Registered.Clear(); Init(typeof(ContentService), "ResetStatics");
+            UnityEditor.EditorApplication.RaisePlayModeStateChanged(UnityEditor.PlayModeStateChange.EnteredEditMode);
+        }
+        static int Reads(Action a) { int n = UnityEditor.AssetDatabase.AllCalls; a(); return UnityEditor.AssetDatabase.AllCalls - n; }
+        static void Reg(string path) => ContentService.RegisterDirectory(path);
+        static bool Has(string name) => ContentService.Contains(name);
+
+        bool verbose = Debug.Verbose; Debug.Verbose = false;
+
+        Fresh(); int t1 = Reads(() => Enter(() => Reg(Out))); bool t1b = Has("a") && Has("b"); Exit();
+        Check(t1 == 1 && t1b, $"T1 registered in Awake: the root is read once, not again at EnteredPlayMode ({t1} · names {t1b})");
+
+        Fresh(); int t2 = Reads(() => { Enter(); Reg(Out); }); bool t2b = Has("a") && Has("b"); Exit();
+        Check(t2 == 1 && t2b, $"T2 registered after EnteredPlayMode, a root a catalog records: read once ({t2} · names {t2b})");
+
+        Fresh(); int t3 = Reads(() => Enter()); Exit();
+        Check(t3 == 0, $"T3 nothing registered: nothing is read ({t3})");
+
+        Fresh(); FakeEngine.Dirs["Real67"] = new ScriptableObject[] { Cat(null, R, ("a", FakeEngine.MainAssetAt[R + "/a.png"])) };
+        int t4 = 0; Enter(() => t4 = Reads(() => Reg("Real67"))); bool t4r = FakeEngine.Registered.Contains("Real67"); int t4b = Reads(() => t4r &= Has("b")); Exit();
+        Check(t4 == 1 && t4r && t4b == 0, $"T4 a real directory: the index is made when it is registered, and a name its catalog lacks is answered from it (reads {t4} then {t4b} · answered {t4r})");
+
+        // An index made in Edit Mode (a reference looked up by an inspector), then b.png replaced by b.jpg
+        Fresh(); ContentLinkSimulation.OverlayNameFor(R + "/b.png", "", false); Remove(R + "/b.png"); Add(R + "/b.jpg", "b"); Changed();
+        bool t5 = false; int w5 = Warn(() => Enter(() => { Reg(Out); t5 = Has("b"); })); Exit();
+        Check(t5 && w5 == 0, $"T5 an index made in Edit Mode does not reach the Play: the file that took a name over answers it, with no duplicate reported (answered {t5} · warnings {w5})");
+
+        Fresh(); Cat("Assets/Cat/other67.asset", Other); Cat(Other + "/stray.asset", Other); Changed();
+        int t6s = -1, w6 = -1; Enter(() => Reg(Out)); w6 = Warn(() => t6s = Reads(() => Reg(OutOther))); ContentService.UnregisterDirectory(1); Exit();
+        Enter(() => Reg(Out)); Add(Other + "/late.png", "late"); Changed(); int t6 = Reads(() => Reg(OutOther)); bool t6b = ContentLinkSimulation.TryGetPath("late", out _, out _); Exit();
+        Check(t6s == 0 && w6 == 0 && t6 == 1 && t6b, $"T6 a root already indexed is not read again when it is registered ({t6s}), nor what is wrong under it reported again ({w6}), and is when the project changed since ({t6} · the new file is in {t6b})");
+
+        Fresh(); int t7a = Reads(() => Enter(() => Reg(Out))); bool n7a = Has("a") && Has("b") && !Has("c"); Exit();
+        int t7 = Reads(() => Enter(() => Reg(Out))); bool n7 = Has("a") && Has("b") && !Has("c"); string ref7 = ContentLinkSimulation.OverlayNameFor(R + "/b.png", "", false); Exit();
+        Check(t7a == 1 && t7 == 0 && n7a && n7 && ref7 == "b", $"T7 the next Play with nothing changed reads nothing and answers the same names and references ({t7a} then {t7} · {n7a} {n7} '{ref7}')");
+
+        // Every change of the set of files: the next Play reads the root again and answers what is there
+        {
+            string bad = "";
+            void Step(string what, Action change, Func<bool> after)
+            {
+                Fresh(); FakeEngine.AddProjectAsset(R + "/s.unity", new UnityEditor.SceneAsset { name = "s" }); Changed();
+                Enter(() => Reg(Out)); Exit();
+                change(); Changed();
+                bool ok = false; int w = 0; int n = Reads(() => w = Warn(() => Enter(() => { Reg(Out); ok = after(); }))); Exit();
+                if (n != 1 || !ok || w != 0) bad += $" [{what}: reads {n} · right {ok} · warnings {w}]";
+            }
+            static bool In(string name, string path) => ContentLinkSimulation.TryGetPath(name, out var p, out _) && p == path;
+            Step("added", () => Add(R + "/c.png", "c"), () => In("c", R + "/c.png"));
+            Step("deleted", () => Remove(R + "/b.png"), () => !In("b", R + "/b.png") && In("a", R + "/a.png"));
+            Step("scene deleted", () => Remove(R + "/s.unity"), () => !ContentLinkSimulation.SceneKnown("s"));
+            Step("replaced", () => { Remove(R + "/b.png"); Add(R + "/b.jpg", "b"); }, () => In("b", R + "/b.jpg"));
+            Step("moved", () => FakeEngine.MoveProjectAsset(R + "/b.png", R + "/Sub/b.png"), () => !In("b", R + "/b.png") && In("Sub/b", R + "/Sub/b.png"));
+            Check(bad == "", $"T8 a file added, deleted, replaced or moved: the next Play reads the root again and answers what is there{bad}");
+        }
+
+        Fresh(); Enter(() => Reg(Out)); Exit();
+        FakeEngine.Import(new[] { R + "/a.png" }); int t9 = Reads(() => Enter(() => Reg(Out))); Exit();
+        FakeEngine.Import(new[] { "Assets/Cat/big67.asset" }); int t9c = Reads(() => Enter(() => Reg(Out))); Exit();
+        ContentLinkEditorUtility.Invalidate(); int t9i = Reads(() => Enter(() => Reg(Out))); Exit();
+        Check(t9 == 0 && t9c == 1 && t9i == 1, $"T9 an asset saved with other content does not read the root again ({t9}) · a catalog imported ({t9c}) and Invalidate by hand ({t9i}) do");
+
+        Fresh(); Enter(() => Reg(Out)); Exit();
+        big.NameStyle = ContentNameStyle.PathWithExtension;   // written with no MarkDirty: no signal, the style itself is compared
+        Enter(() => Reg(Out)); bool t11 = Has("b.png") && !Has("b") && ContentLinkSimulation.OverlayNameFor(R + "/b.png", "", false) == "b.png"; Exit();
+        Fresh(); Cat("Assets/Cat/other67.asset", Other); Changed(); Enter(() => Reg(Out));
+        ContentBuildSettings.instance.Find("Other67").NameStyle = ContentNameStyle.PathWithExtension; Reg(OutOther); bool t11b = ContentLinkSimulation.TryGetPath("o.png", out _, out _); Exit();
+        Check(t11 && t11b, $"T11 another name style: the next Play answers the new names ({t11}), and so does a root indexed in the old style and registered since ({t11b})");
+
+        Fresh(); Add(R + "/dup.png", "dup"); Add(R + "/dup.jpg", "dup"); Cat(R + "/stray.asset", null); Changed();
+        int w12a = Warn(() => Enter(() => Reg(Out))); Exit(); bool gone12 = !ContentLinkSimulation.TryGetPath("a", out _, out _);
+        int w12b = Warn(() => Enter(() => Reg(Out))); bool dup12 = !Has("dup"); Exit();
+        Check(w12a == 3 && w12b == 3 && dup12 && gone12, $"T12 a duplicate name, a catalog under the root and a catalog that records no root are each reported once every Play ({w12a} then {w12b}) · the name answers neither file {dup12} · nothing answers after the exit {gone12}");
+
+        Fresh(); Enter(() => Reg(Out)); Exit();
+        Add(R + "/quiet.png", "quiet"); int r12 = Reads(() => ContentLinkSimulation.Rebuild()); bool q12 = ContentLinkSimulation.TryGetPath("quiet", out _, out _);
+        int d12 = Reads(() => { ContentLinkSimulation.Drop(); Enter(() => Reg(Out)); }); Exit();
+        Check(r12 == 1 && q12 && d12 == 1, $"T12b Rebuild by hand reads the project again ({r12} · the new file is in {q12}), and Drop by hand forgets the files ({d12})");
+
+        Fresh(); Enter(() => Reg(Out)); Exit();
+        ContentLinkSimulation.Enabled = false; ContentLinkSimulation.Enabled = true; int t12e = Reads(() => Enter(() => Reg(Out)));
+        ContentLinkSimulation.Enabled = false; Exit(); ContentLinkSimulation.Enabled = true; int t12p = Reads(() => Enter(() => Reg(Out))); Exit();
+        Check(t12e == 1 && t12p == 1, $"T12c the toggle turned off, in Edit Mode or during the Play, lets go of the files ({t12e} {t12p})");
+
+        Fresh(); Enter(() => Reg(Out)); Add(R + "/c.png", "c"); Changed(); bool in13 = Has("c");
+        Remove(R + "/c.png"); Changed(); Exit();
+        Enter(() => Reg(Out)); bool out13 = !ContentLinkSimulation.TryGetPath("c", out _, out _); Exit();
+        Check(in13 && out13, $"T13 a file made during a Play answers in it ({in13}) and, deleted since, is not in the next one's index ({out13})");
+
+        // ── IMP024 Plan-B: a file replaced during the Play, b.png by b.jpg — the name stays ──
+        string Where(string name) { var id = ContentLinkSimulation.Resolve(name).Id; return id.IsValid ? UnityEditor.AssetDatabase.GetAssetPath(UnityEditor.LoadableObjectIdEditorUtility.LoadableObjectIdToObject(id)) : "-"; }
+        static string Loaded(string name) { using var h = ContentService.Acquire<Texture2D>(name); return h.IsValid && h.Asset != null ? UnityEditor.AssetDatabase.GetAssetPath(h.Asset) : "-"; }
+
+        Fresh(); FakeEngine.AddProjectAsset(Other + "/st.unity", new UnityEditor.SceneAsset { name = "st" }); Cat("Assets/Cat/other67.asset", Other); Changed(); Enter(() => Reg(Out));
+        Remove(Other + "/o.png"); Add(Other + "/o.jpg", "o"); Remove(Other + "/st.unity"); Add(Other + "/st.png", "st"); Changed();   // … and a scene by an asset: one name space
+        int r14 = -1, w14 = Warn(() => r14 = Reads(() => Reg(OutOther))); string o14 = Loaded("o"), st14 = Loaded("st"), a14 = Loaded("a"); Exit();
+        Check(o14 == Other + "/o.jpg" && st14 == Other + "/st.png" && a14 == R + "/a.png" && r14 == 1 && w14 == 0,
+              $"T14 replaced under a root not registered yet: the new file answers once it is registered, that root alone is read and no duplicate is reported ({o14} · {st14} · {a14} · reads {r14} · warnings {w14})");
+
+        {
+            string bad = "";
+            foreach (string before in new[] { "not asked", "asked", "loaded and released" })
+            {
+                Fresh(); Enter(() => Reg(Out));
+                if (before == "asked") Has("b"); if (before.StartsWith("loaded")) { Loaded("b"); ContentService.Collect(); }
+                Remove(R + "/b.png"); Add(R + "/b.jpg", "b"); Changed();
+                string b15 = ""; int n = -1, w = Warn(() => n = Reads(() => b15 = Loaded("b"))), again = Reads(() => { Has("b"); Has("a"); }); string ref15 = ContentLinkSimulation.OverlayNameFor(R + "/b.jpg", "", false); Exit();
+                if (b15 != R + "/b.jpg" || n != 1 || again != 0 || w != 0 || ref15 != "b") bad += $" [{before}: {b15} · reads {n} then {again} · warnings {w} · reference '{ref15}']";
+            }
+            Check(bad == "", $"T15 replaced under a registered root: the name loads the new file, whatever was asked of it before, and the root is read once{bad}");
+        }
+
+        Fresh(); Add(Other + "/b.png", "b2"); FakeEngine.AddProjectAsset(R + "/s.unity", new UnityEditor.SceneAsset { name = "s" }); FakeEngine.AddProjectAsset(Other + "/s.unity", new UnityEditor.SceneAsset { name = "s" });
+        Cat("Assets/Cat/other67.asset", Other); Changed(); Enter(() => Reg(Out)); string b16a = Where("b");
+        Add(Other + "/late.png", "late"); Changed(); Reg(OutOther); string b16 = Where("b"); ContentService.UnregisterDirectory(1);
+        string b16c = Where("b"), a16 = Where("a"); bool s16 = ContentLinkSimulation.SceneKnown("s"); Exit();
+        Check(b16a == R + "/b.png" && b16 == Other + "/b.png" && b16c == R + "/b.png" && a16 == R + "/a.png" && s16,
+              $"T16 a root indexed again leaves the other roots' names, assets and scenes, as they were ({b16a} · {b16} · {b16c} · {a16} · scene {s16})");
+
+        Fresh(); FakeEngine.AddProjectAsset(R + "/sheet.png", new Texture2D { name = "sheet" }, new Sprite { name = "s0" }); Changed(); Enter(() => Reg(Out)); string s17a = Where("sheet[s0]");
+        Remove(R + "/sheet.png"); FakeEngine.AddProjectAsset(R + "/sheet.jpg", new Texture2D { name = "sheet" }, new Sprite { name = "s0" }); Changed(); string s17 = Where("sheet[s0]"), m17 = Where("sheet"); Exit();
+        Check(s17a == R + "/sheet.png" && s17 == R + "/sheet.jpg" && m17 == R + "/sheet.jpg", $"T17 a sheet replaced: its sprites answer from the new file too ({s17a} · {s17} · {m17})");
+
+        {
+            string bad = "";
+            void Step(string what, Action change, Func<bool> after, int warnings = 0)
+            {
+                Fresh(); Enter(() => Reg(Out)); Has("b"); change(); Changed();
+                bool ok = false, ok2 = false; int n = 0, w = Warn(() => n = Reads(() => ok = after())), again = Reads(() => ok2 = after()); Exit();
+                if (!ok || !ok2 || n > 1 || again != 0 || w != warnings) bad += $" [{what}: {ok} {ok2} · reads {n} then {again} · warnings {w}]";
+            }
+            Step("deleted", () => Remove(R + "/b.png"), () => !Has("b") && Has("a"));
+            Step("renamed", () => { Remove(R + "/b.png"); Add(R + "/c.png", "c"); }, () => Has("c") && !Has("b"));
+            Step("added", () => Add(R + "/c.png", "c"), () => Has("c") && Where("b") == R + "/b.png");
+            Step("replaced by two", () => { Remove(R + "/b.png"); Add(R + "/b.jpg", "b"); Add(R + "/b.tga", "b"); }, () => !Has("b") && Has("a"), warnings: 1);
+            Check(bad == "", $"T18 deleted, renamed, added to, or replaced by two files: each name answers what a build would hold, and a name that is gone does not read the root every time it is asked{bad}");
+        }
+
+        {
+            string bad = "";
+            foreach (bool otherLast in new[] { true, false }) foreach (bool last in new[] { true, false }) foreach (bool swap in new[] { true, false })
+            {
+                Fresh(); Add(Other + "/b.png", "b2"); Cat("Assets/Cat/other67.asset", Other); Changed();
+                Enter(() => { Reg(otherLast ? Out : OutOther); Reg(otherLast ? OutOther : Out); });
+                string winner = otherLast ? Other : R, under = otherLast ? R : Other, touched = last ? winner : under, before = Where("b");
+                Remove(touched + "/b.png"); if (swap) Add(touched + "/b.jpg", "b3"); Changed();
+                string now = Where("b"), want = !last ? winner + "/b.png" : swap ? winner + "/b.jpg" : under + "/b.png"; Exit();
+                if (before != winner + "/b.png" || now != want) bad += $" [{(swap ? "replaced" : "deleted")} in {touched}, {winner} registered last: {now}, not {want}]";
+            }
+            Check(bad == "", $"T19 two directories with one name: the file that took it over in the one that answers, the other directory's once it is deleted there, and no change when the other's is touched{bad}");
+        }
+
+        Fresh(); FakeEngine.Dirs["Real67"] = new ScriptableObject[] { Cat(null, Other, ("x", FakeEngine.MainAssetAt[R + "/a.png"])) };   // a root only a real directory's catalog records: never indexed, its files are found one by one
+        Enter(() => Reg("Real67")); string o20a = Where("o"); Remove(Other + "/o.png"); Add(Other + "/o.jpg", "o"); Changed();
+        string o20 = ""; int w20 = Warn(() => o20 = Where("o")); Remove(Other + "/o.jpg"); Changed(); string o20c = Where("o"); Exit();
+        Check(o20a == Other + "/o.png" && o20 == Other + "/o.jpg" && w20 == 0 && o20c == "-", $"T20 the same under a root the index never had ({o20a} · {o20} · warnings {w20} · deleted {o20c})");
+
+        Debug.Verbose = verbose;
+        FakeEngine.ClearProject(); FakeEngine.Assets.Clear(); FakeEngine.Dirs.Clear(); FakeEngine.Registered.Clear(); FakeEngine.EditorServesAnyId = false;
+        UnityEditor.ScriptableSingleton<ContentBuildSettings>.ResetForTests(); ContentLinkEditorUtility.Invalidate(); ContentLinkSimulation.Drop();
+        ContentService.NameFallback = null; ContentService.RefFallback = null; ContentService.DirectoryFallback = null; ContentService.SceneContainsFallback = null; ContentService.SceneFallback = null;
+        ContentService.SceneResultFallback = null; ContentService.SceneLoadsInFlightFallback = null; Init(typeof(ContentService), "ResetStatics");
+    }
+
     static void Main()
     {
         SynchronizationContext.SetSynchronizationContext(new FakeEngine.RecordingContext());   // an exception escaping an async void is recorded, not rethrown on the thread pool after the run
@@ -1326,14 +2058,14 @@ static class Test
             ContentLinkEditorUtility.Invalidate();
             Init(typeof(ContentLinkSimulation), "Install");
 
-            // Build-up: on entering Play, name → path is indexed without loading anything
+            // Nothing resolves before the directory is registered
             UnityEditor.EditorApplication.RaisePlayModeStateChanged(UnityEditor.PlayModeStateChange.EnteredPlayMode);
+            Check(!ContentService.Contains("Icons/b"), "with the directory unregistered, nothing resolves even if the overlay has it (a missing registration is not hidden)");
+
+            // Build-up: that lookup indexed name → path without loading anything
             Check(ContentLinkSimulation.TryGetPath("Icons/b", out var simPath, out var simRoot)
                   && simPath == "Assets/Sim/Icons/b.png" && simRoot == "Assets/Sim",
                   $"the overlay picks up a new asset that is not in the catalog (path={simPath} root={simRoot})");
-
-            // Nothing resolves before the directory is registered
-            Check(!ContentService.Contains("Icons/b"), "with the directory unregistered, nothing resolves even if the overlay has it (a missing registration is not hidden)");
 
             int dirSim = ContentService.RegisterDirectory("SimDir");
             Check(!ReferenceEquals(projectCatalog, builtCatalog) && ContentService.IsSourceRootRegistered("Assets/Sim"),
@@ -2274,7 +3006,7 @@ static class Test
             Debug.Verbose = true;
             var cliIndex = ContentArchives.ReadIndex(System.IO.Path.Combine(tmp, "cli"));
             var cliParameters = UnityEditor.BuildPipeline.LastParameters;
-            Check(rc == 0 && cliParameters.name == "Two" && cliParameters.outputPath == System.IO.Path.Combine(tmp, "cli") && (cliParameters.options & UnityEditor.BuildContentOptions.CleanBuildCache) != 0
+            Check(rc == 0 && cliParameters.name == "Two" && cliParameters.outputPath == ContentBuildSettings.NormalizePath(System.IO.Path.Combine(tmp, "cli")) && (cliParameters.options & UnityEditor.BuildContentOptions.CleanBuildCache) != 0
                   && cliIndex != null && cliIndex.Archives.Length == 2 && cliIndex.Archives[1].File.StartsWith("Two.seq-") && cliIndex.Compression == "LZ4" && cliIndex.MaxArchiveMB == 5
                   && two.OutputPath == System.IO.Path.Combine(tmp, "two") && two.Archive == ContentBuildSettings.ArchiveMode.None && two.MaxArchiveMB == 20 && !two.CleanBuildCache && two.Partitioner == ""
                   && UnityEditor.ScriptableSingleton<ContentBuildSettings>.SaveCount == saves && Debug.LastLog.StartsWith("[ContentLink CLI] OK · 'Two'"),
@@ -5128,6 +5860,33 @@ static class Test
                       $"T24 the server still serves the build the cache holds, but the app moved to another engine: the same hash does not skip the check — the built-in build is taken ({r.Source})");
             }
 
+            // ── IMP022 T11 · T12: content of an engine line whose format this engine does not read ──
+            Fresh45();
+            {
+                Application.unityVersion = "6000.7.0f1";
+                Serve45(Build45(unity: "6000.6.8f1"));
+                var far = Check45();
+                bool gotFar = Get45(far);
+                Check(far.Source == ContentRemoteSource.None && far.Error != null && far.Error.Contains("content format") && !gotFar && Archives45() == 0 && FakeWeb.Count(Base45 + "/archives.json") == 1,
+                      $"IMP022 T11 a server with 6000.6 content and an app of 6000.7: refused by the index — no archive is asked for ({far.Source} · '{far.Error}' · archives {Archives45()})");
+            }
+            Fresh45();
+            {
+                Application.unityVersion = "6000.6.8f1";
+                Serve45(Build45(unity: "6000.6.8f1")); Get45(Check45());             // an app of 6000.6 committed it
+                Application.unityVersion = "6000.7.0f1";                           // the app is updated
+                Debug.Verbose = false; int kept = Reg45(Dir45()); Debug.Verbose = true; if (kept >= 0) ContentService.UnregisterDirectory(kept);
+                var fresh = Build45(seed: 9, unity: "6000.7.0f1");
+                var builtIn = System.IO.Path.Combine(root45, "StreamingAssets", "Main"); Write45(builtIn, fresh);
+                FakeWeb.Files[Base45 + "/archives.hash"].FailTimes = 1;
+                var away = Check45(Opt45(builtIn: builtIn));
+                Check(kept == -1 && away.Source == ContentRemoteSource.BuiltIn, $"IMP022 T12a the 6000.6 content the cache holds is refused: the registration gives -1, and with the server away the app's own build is taken ({kept} · {away.Source} · '{away.Error}')");
+                Serve45(fresh); FakeWeb.Log.Clear();
+                var up = Check45(); bool gotUp = Get45(up); int d12 = Reg45(Dir45());
+                Check(gotUp && up.Source == ContentRemoteSource.Remote && Archives45() == 3 && Committed45("Main", fresh.json) && d12 >= 0,
+                      $"IMP022 T12 the server's 6000.7 build is downloaded over it, committed and registered ({gotUp} · {up.Source} · archives {Archives45()} · {d12} · '{up.Error}')");
+            }
+
             // ── T25 · T26 · T29: cleaning, clearing, an update while registered ──
             Fresh45();
             {
@@ -5990,9 +6749,15 @@ static class Test
             Fresh45();
             {
                 var b = Build45(); Serve45(b);
-                var o = Opt45(); o.WebRequestOverride = q => { if (q.url.EndsWith(".archive", StringComparison.Ordinal)) throw new InvalidOperationException("the override says no"); };
+                UnityEngine.Networking.UnityWebRequest refused = null;
+                var o = Opt45(); o.WebRequestOverride = q => { if (q.url.EndsWith(".archive", StringComparison.Ordinal)) { refused = q; throw new InvalidOperationException("the override says no"); } };
                 var r = Check45(o);
                 var res = Outcome48(() => r.DownloadAsync().GetAwaiter().GetResult());
+                Check(refused != null && refused.Disposed, $"F-3 N10f the request the override refused is disposed — its .part is not left open (disposed {refused?.Disposed})");
+                UnityEngine.Networking.UnityWebRequest asked = null;
+                var oHash = Opt45(); oHash.WebRequestOverride = q => { asked = q; throw new InvalidOperationException("the override says no"); };
+                var resHash = Outcome48(() => { Check45(oHash); return true; });
+                Check(resHash == "InvalidOperationException" && asked != null && asked.Disposed, $"F-3 N10f the same for a request of CheckAsync ({resHash} · disposed {asked?.Disposed})");
                 Check(r.Source == ContentRemoteSource.Remote && res == "InvalidOperationException", $"F-3 N10f a WebRequestOverride that throws on an archive request: DownloadAsync throws it ({res})");
             }
 
@@ -7306,7 +8071,9 @@ static class Test
                   $"F-53 N3c CheckAsync with a token cancelled before the call throws OperationCanceledException whatever the server answers — nothing served (404), a missing built-in folder (the server not asked), the hash served (200) — as on the engine ({a3c_50} · {b3c_50}, asked {asked3c_50} · {s3c_50})");
 
             // ── F-54: the file handler makes its file when it is made, and only then ──
-            // N4: the file deleted while the transfer runs is not made again when the request ends (measured: it is not)
+            // N4: the file deleted while the transfer runs is not made again when the request ends (measured: it is not). Windows does not delete an open file
+            if (!OperatingSystem.IsWindows())
+            {
             var p4_50 = System.IO.Path.Combine(dir_50, "n4.part");
             FakeWeb.Serve("https://stub.test/n4", new byte[100]).BytesPerFrame = 10;
             var r4_50 = new UnityEngine.Networking.UnityWebRequest("https://stub.test/n4", "GET", new UnityEngine.Networking.DownloadHandlerFile(p4_50), null);
@@ -7318,6 +8085,7 @@ static class Test
             Check(made4_50 && r4_50.result == UnityEngine.Networking.UnityWebRequest.Result.Success && !System.IO.File.Exists(p4_50),
                   $"F-54 N4 the file handler makes its file when it is made; deleted while the transfer runs, it is not there when the request ends (made {made4_50} · {r4_50.result} · there after {System.IO.File.Exists(p4_50)})");
             r4_50.Dispose();
+            }
 
             // N4b: a request that fails by itself — 404, a connection error, a drop, file:// missing — ends with the file deleted under
             // removeFileOnAbort and kept otherwise; a success keeps it either way (measured)
@@ -7425,7 +8193,7 @@ static class Test
             ContentLinkSimulation.Drop(); ContentLinkSimulation.Enabled = false;
             Init(typeof(ContentLinkSimulation), "Install"); Init(typeof(ContentLinkSimulation), "Install");   // at a domain load with the toggle off · again: a Play without a domain reload
             int answers51 = 0, guids51 = 0;
-            if (typeof(ContentLinkEditorUtility).GetField("Invalidated", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null) is Action inv51) foreach (var d in inv51.GetInvocationList()) if (d.Method.Name == "ForgetAnswers") ++answers51;
+            if (typeof(ContentLinkEditorUtility).GetField("Invalidated", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null) is Action inv51) foreach (var d in inv51.GetInvocationList()) if (d.Method.Name == "OnInvalidated") ++answers51;
             if (typeof(UnityEditor.EditorApplication).GetField("projectChanged", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null) is Action pc51) foreach (var d in pc51.GetInvocationList()) if (d.Method.Name == "ForgetGuids") ++guids51;
             Check(answers51 == 1 && guids51 == 1, $"N4c installed with the toggle off, and twice: what the simulation read off the files listens to Invalidated once, its GUID → names to projectChanged once ({answers51} · {guids51})");
             ContentLinkSimulation.Enabled = true; FakeEngine.EditorServesAnyId = true;
@@ -7693,10 +8461,11 @@ static class Test
             FakeEngine.Dirs["G52"] = new ScriptableObject[] { ScriptableObject.CreateInstance<ContentCatalog>() };
             int g7d_52 = ContentService.RegisterDirectory("G52");
             var p7d_52 = ContentService.LoadSceneAsync("Scenes/S52", LoadSceneMode.Additive);
-            Debug.Verbose = false; int e7d_52 = Debug.Errors; bool u7d_52 = ContentService.UnregisterDirectory(g7d_52); int de7d_52 = Debug.Errors - e7d_52; Debug.Verbose = true;
+            Debug.Verbose = false; int e7d_52 = Debug.Errors; bool q7d_52 = ContentService.HasSceneLoadsInFlight(g7d_52), u7d_52; try { u7d_52 = ContentService.UnregisterDirectory(g7d_52, force: true); } catch (InvalidOperationException) { u7d_52 = true; } int de7d_52 = Debug.Errors - e7d_52; string le7d_52 = Debug.LastError; Debug.Verbose = true;
             FakeEngine.CompleteLoads(); var s7d_52 = p7d_52.GetResult(); Tick();
             if (s7d_52.IsValid()) { SceneManager.UnloadSceneAsync(s7d_52); FakeEngine.CompleteLoads(); Tick(); }
-            Check(u7d_52 && de7d_52 == 0 && s7d_52.IsValid(), $"N7d a scene load in flight holds only the directories that carry the scene: another one goes (unregistered={u7d_52} errors=+{de7d_52})");
+            bool after7d_52 = !u7d_52 && !ContentService.HasSceneLoadsInFlight(g7d_52) && ContentService.UnregisterDirectory(g7d_52);
+            Check(q7d_52 && !u7d_52 && de7d_52 == 1 && le7d_52.Contains("Scenes/S52") && s7d_52.IsValid() && after7d_52, $"N7d a scene load in flight keeps every directory, one that does not carry the scene too, forced or not — the engine crashes unregistering any — and the error names the load; it goes once the load has ended (asked={q7d_52} unregistered={u7d_52} errors=+{de7d_52} after={after7d_52})");
             var cat7e_52 = ScriptableObject.CreateInstance<ContentCatalog>();
             cat7e_52.EditorSetScenes(new ContentCatalog.SceneEntry[] { new() { name = "Scenes/S52", id = SceneId(SC52) } });
             FakeEngine.Dirs["D52b"] = new ScriptableObject[] { cat7e_52 };
@@ -8581,7 +9350,7 @@ static class Test
             var idx11_55 = ContentArchives.ReadIndex(System.IO.Path.Combine(tmp55, "o4"));
             var after11_55 = Fields55(p11_55);
             var cat11_55 = UnityEditor.AssetDatabase.LoadAssetAtPath<ContentCatalog>($"Assets/Cat/{p11_55.Name}.asset");
-            Check(rc11_55 == 0 && lp11_55 != null && lp11_55.outputPath == System.IO.Path.Combine(tmp55, "o4") && idx11_55 != null && idx11_55.Compression == "LZMA" && idx11_55.MaxArchiveMB == 3 && !idx11_55.TypeTrees
+            Check(rc11_55 == 0 && lp11_55 != null && lp11_55.outputPath == ContentBuildSettings.NormalizePath(System.IO.Path.Combine(tmp55, "o4")) && idx11_55 != null && idx11_55.Compression == "LZMA" && idx11_55.MaxArchiveMB == 3 && !idx11_55.TypeTrees
                   && (lp11_55.options & UnityEditor.BuildContentOptions.CleanBuildCache) != 0 && (lp11_55.options & UnityEditor.BuildContentOptions.FailBuildWhenErrorsLogged) == 0 && Array.Exists(idx11_55.Archives, a => a.File.Contains(".seq-"))
                   && cat11_55 != null && cat11_55.SourceRoot == "Assets/Other55" && cat11_55.NameStyle == ContentNameStyle.PathWithExtension && PpRev55.Seen >= 0 && after11_55 == before11_55 && p11_55.Catalogs[0].Catalog.isSet,
                   $"C11 O-4 — a run's eleven overrides reach the build — the engine's options, the index, the catalog's root and style, the partitioner, the post-processor — and every field of the profile is put back after it, by value: the category keeps the catalog reference its build set (HEAD: the profile kept them) (actual: rc {rc11_55} · ran {PpRev55.Seen >= 0} · {(after11_55 == before11_55 ? "same" : after11_55)} · reference {p11_55.Catalogs[0].Catalog.isSet})");
@@ -11663,10 +12432,10 @@ static class Test
                   $"X14 (design review 3) every catalog that names what the build carries gets its error, in path order — a copy left behind as well as the live one — and an id under two names of one catalog counts once (actual: {Errs61(r14_61)})");
 
             // a manifest of a version the package does not know
-            UnityEditor.BuildPipeline.ManifestVersion = 2;
+            UnityEditor.BuildPipeline.ManifestVersion = 3;
             ContentBuildResult r16_61 = null; int w16_61 = Warn(() => r16_61 = ContentBuildRunner.Build(P61(), showProgress: false));
             UnityEditor.BuildPipeline.ManifestVersion = 1;
-            Check(r16_61.Succeeded && r16_61.Manifest == null && w16_61 == 1 && Debug.LastWarning.Contains("is version 2"),
+            Check(r16_61.Succeeded && r16_61.Manifest == null && w16_61 == 1 && Debug.LastWarning.Contains("is version 3"),
                   $"X16 (control · U-1) a manifest of a version the package does not know is not checked — the build goes on with the reader's one warning (actual: {r16_61.Succeeded} · manifest {(r16_61.Manifest != null)} · warnings {w16_61} · {Debug.LastWarning})");
 
             // BuildAll updates every catalog first — a profile built before M sees what M's root names now
@@ -11974,12 +12743,12 @@ static class Test
                 var sub = System.IO.Path.Combine(wm.OutputPath, "locked");
                 System.IO.Directory.CreateDirectory(sub);
                 System.IO.File.WriteAllText(System.IO.Path.Combine(wm.OutputPath, ContentBuildManifest.HashFile), "x");
-                System.IO.File.SetUnixFileMode(sub, System.IO.UnixFileMode.None);
+                if (!OperatingSystem.IsWindows()) System.IO.File.SetUnixFileMode(sub, System.IO.UnixFileMode.None);
                 bool locked = false; try { System.IO.Directory.GetFiles(wm.OutputPath, "*", System.IO.SearchOption.AllDirectories); } catch (UnauthorizedAccessException) { locked = true; }
                 string manualBox; try { manualBox = new ContentBuildWindowModel().DeliveryStatus(wm); } catch (Exception e) { manualBox = e.GetType().Name; }
-                System.IO.File.SetUnixFileMode(sub, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite | System.IO.UnixFileMode.UserExecute);
+                if (!OperatingSystem.IsWindows()) System.IO.File.SetUnixFileMode(sub, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite | System.IO.UnixFileMode.UserExecute);
                 Check(!locked || manualBox.StartsWith("Manual"),
-                      $"C2 (F-9) a Manual profile's box does not count the output — a folder under it that cannot be read does not reach the window {(locked ? "" : "(SKIPPED: the folder stays readable — running as root?)")} (actual: \"{manualBox}\")");
+                      $"C2 (F-9) a Manual profile's box does not count the output — a folder under it that cannot be read does not reach the window {(locked ? "" : "(SKIPPED: the folder stays readable — running as root, or on Windows?)")} (actual: \"{manualBox}\")");
 
                 var wr = Named63("Wr63"); wr.Delivery = ContentBuildSettings.DeliveryMode.Remote;
                 System.IO.Directory.CreateDirectory(wr.OutputPath);   // a folder, and no build in it
@@ -12225,7 +12994,7 @@ static class Test
                 var loc21 = System.IO.Path.Combine(tmp63, "a7.app");
                 var lockDir21 = System.IO.Path.Combine(ok21.OutputPath, "locked21");   // a folder under the output: the build's hash file stays readable (IMP021 Plan-C D4)
                 System.IO.Directory.CreateDirectory(lockDir21);
-                System.IO.File.SetUnixFileMode(lockDir21, System.IO.UnixFileMode.None);
+                if (!OperatingSystem.IsWindows()) System.IO.File.SetUnixFileMode(lockDir21, System.IO.UnixFileMode.None);
                 bool locked21 = false; try { System.IO.Directory.GetFiles(ok21.OutputPath, "*", System.IO.SearchOption.AllDirectories); } catch (UnauthorizedAccessException) { locked21 = true; }
                 string prepThrew21 = null, failed721 = null;
                 if (locked21)
@@ -12233,10 +13002,10 @@ static class Test
                     try { proc21.PrepareForBuild(Ctx21(loc21)); } catch (Exception e) { prepThrew21 = e.GetType().Name; }
                     try { proc21.OnPreprocessBuild(Report21(loc21)); } catch (UnityEditor.Build.BuildFailedException e) { failed721 = e.Message; }
                 }
-                System.IO.File.SetUnixFileMode(lockDir21, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite | System.IO.UnixFileMode.UserExecute);
+                if (!OperatingSystem.IsWindows()) System.IO.File.SetUnixFileMode(lockDir21, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite | System.IO.UnixFileMode.UserExecute);
                 string next721 = "none"; try { proc21.PrepareForBuild(Ctx21(loc21)); proc21.OnPreprocessBuild(Report21(loc21)); } catch (Exception e) { next721 = e.GetType().Name + ": " + e.Message; }
                 Check(!locked21 || (prepThrew21 == null && failed721 != null && failed721.Contains("could not be planned") && failed721.Contains("UnauthorizedAccessException") && next721 == "none"),
-                      $"A7 (D4) a plan that throws (a folder under the output it cannot read) does not escape PrepareForBuild — OnPreprocessBuild fails the build with it, and the next build is not failed by it {(locked21 ? "" : "(SKIPPED: the folder stays readable — running as root?)")} (actual: prepare threw {prepThrew21 ?? "nothing"} · '{failed721}' · next {next721})");
+                      $"A7 (D4) a plan that throws (a folder under the output it cannot read) does not escape PrepareForBuild — OnPreprocessBuild fails the build with it, and the next build is not failed by it {(locked21 ? "" : "(SKIPPED: the folder stays readable — running as root, or on Windows?)")} (actual: prepare threw {prepThrew21 ?? "nothing"} · '{failed721}' · next {next721})");
 
                 ok21.Delivery = ContentBuildSettings.DeliveryMode.Manual;
                 string manual821 = "none"; try { proc21.PrepareForBuild(Ctx21("")); proc21.OnPreprocessBuild(Report21("")); } catch (Exception e) { manual821 = e.GetType().Name + ": " + e.Message; }
@@ -12627,6 +13396,10 @@ static class Test
             if (System.IO.Directory.Exists(root64)) System.IO.Directory.Delete(root64, true);
             FakeWeb.Reset();
         }
+
+        Section65();
+        Section66();
+        Section67();
 
         Check(FakeEngine.AsyncVoidExceptions.Count == 0, $"no exception escaped an async void method — StartLoad · StartResourcesLoad ({FakeEngine.AsyncVoidExceptions.Count}{(FakeEngine.AsyncVoidExceptions.Count > 0 ? ": " + FakeEngine.AsyncVoidExceptions[0].GetType().Name + " " + FakeEngine.AsyncVoidExceptions[0].Message : "")})");
 

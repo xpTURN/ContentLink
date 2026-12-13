@@ -659,6 +659,7 @@ namespace xpTURN.ContentLink
         {
             CheckProfile(profile, remote: false);
             var folder = CacheDirectoryOf(profile, options);
+            if (ContentService.IsReleasingFolder(folder, out var held)) { Debug.LogError($"[ContentLink] '{folder}' is unregistered, but the engine cannot let go of it yet — not cleared. Held by:{held}"); return false; }
             if (ContentService.IsPackedFolderRegistered(folder)) { Debug.LogError($"[ContentLink] '{folder}' is registered or being registered — unregister it before clearing its cache."); return false; }
             if (s_Busy.Contains(Path.GetFullPath(folder))) { Debug.LogError($"[ContentLink] '{folder}' is downloading — not cleared."); return false; }
             if (Directory.Exists(folder)) Directory.Delete(folder, true);
@@ -686,7 +687,8 @@ namespace xpTURN.ContentLink
         {
             if (noCache) request.SetRequestHeader("Cache-Control", "no-cache");
             if (m_Options.RedirectLimit >= 0 && m_Options.RedirectLimit <= 128) request.redirectLimit = m_Options.RedirectLimit;
-            m_Options.WebRequestOverride?.Invoke(request);
+            try { m_Options.WebRequestOverride?.Invoke(request); }
+            catch { request.Dispose(); throw; }   // never sent: its file handler would keep the .part open, and Windows neither deletes nor reopens an open file
             if (m_Pins != null && request.certificateHandler == null) request.certificateHandler = new ContentCertificatePins(m_Pins);
         }
 

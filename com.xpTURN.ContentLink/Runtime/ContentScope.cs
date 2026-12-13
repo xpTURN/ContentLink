@@ -469,11 +469,12 @@ namespace xpTURN.ContentLink
 
         // ───────────── diagnostics ─────────────
 
-        /// <summary>Human-readable dump of the scope tree with counts and keys.</summary>
+        /// <summary>Human-readable dump of the scope tree with counts and keys, then the directories still being released (<see cref="ContentService.SnapshotReleasing"/>).</summary>
         public static string DumpTree()
         {
             var sb = new StringBuilder();
             Dump(Root, sb, 0);
+            sb.Append(ContentService.ReleasingText("Directories being released:"));
             return sb.ToString();
         }
 

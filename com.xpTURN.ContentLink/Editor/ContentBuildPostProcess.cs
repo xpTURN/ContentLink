@@ -25,13 +25,13 @@ namespace xpTURN.ContentLink.Editor
         /// <summary>Every file in the output, relative to <see cref="OutputPath"/>, sorted ordinal — the order post-processors see.</summary>
         public string[] Files = Array.Empty<string>();
 
-        /// <summary>Loadable names whose ids the manifest lists — every catalog entry the engine actually built. Sorted ordinal.</summary>
+        /// <summary>Loadable names whose ids the manifest lists — every catalog entry the engine actually built. Sorted ordinal. Empty when the manifest's loadables are not known (<see cref="ContentBuildManifest.Loadables"/> null).</summary>
         public readonly List<string> BuiltNames = new();
 
         /// <summary>
         /// The same entries with their catalog and, where the manifest's ContentHash says, the serialized file on
         /// disk that holds them (a flat build's "&lt;hash&gt;.cf"; null when the manifest did not say). What a
-        /// custom <see cref="IContentArchivePartitioner"/> groups by. Sorted by catalog, then name.
+        /// custom <see cref="IContentArchivePartitioner"/> groups by. Sorted by catalog, then name. Empty when <see cref="BuiltNames"/> is.
         /// </summary>
         public readonly List<LoadableInfo> Loadables = new();
 

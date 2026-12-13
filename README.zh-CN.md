@@ -4,7 +4,7 @@
 
 [English](README.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md) | **简体中文**
 
-ContentLink 是面向 Unity 6.6 的一整套内容工作流，构建在引擎的 **内容目录** 之上。内容目录是播放器在运行时注册并从中
+ContentLink 是面向 Unity 6.6 和 6.7 的一整套内容工作流，构建在引擎的 **内容目录** 之上。内容目录是播放器在运行时注册并从中
 加载的、已构建资源的文件夹。ContentLink 把一个资源从工程文件夹一路带到屏幕上。你 **按名称** 指代它、构建它、把它随播放器
 发布或从 CDN 分发，并从脚本或 Inspector 字段加载它。当加载它的那一方消失时，它会自行释放。
 
@@ -59,7 +59,7 @@ public class ItemView : MonoBehaviour
 | **释放** | 自动：每次加载都属于一个 **作用域**（GameObject、场景、应用，或你自己创建的），作用域结束时随之释放 |
 | **检查** | 作用域树转储、存活引用快照，以及点名提示忘记结束的作用域的警告 |
 
-唯一的依赖是 Unity 6000.6。
+唯一的依赖是 Unity：6.6（6000.6）或 6.7（6000.7）。
 
 ## 安装
 
@@ -219,6 +219,8 @@ public class ItemView : MonoBehaviour
 
 - 内容有变化时，**每次构建播放器之前都要先构建内容**。播放器携带的是最近一次内容构建写出的东西。
 - **内容目录是为一个平台构建的** —— 即编辑器中激活的平台。切换平台后，请重新构建内容。
+- **内容是为一个 Unity 版本系列构建的。** 把工程从 Unity 6.6 升到 6.7 后，请重新构建所有配置档 —— 见
+  [Unity 6.6 与 6.7](#unity-66-与-67)。
 
 ### 第 6 步 —— 在编辑器中检查构建（可选）
 
@@ -373,7 +375,7 @@ await ContentService.RegisterPackedDirectoryAsync(ContentRemote.BuiltInDirectory
 
 - 放入各配置档的 **上一次构建**：请先构建内容再构建播放器（CI 中先 `tools/build-content.sh`，再构建播放器）；
 - 在内置配置档没有构建、是设定交付方式之前的构建、装着别的配置档的构建、在后处理器中失败的构建、用别的归档格式构建，
-  或为其他平台、更新的引擎构建时 **失败**（包的表中没有的平台的播放器只载入正是为该目标构建的内容）—— 消息会指出是哪个
+  或为其他平台、由更新的引擎或 [Unity 6.6 与 6.7](#unity-66-与-67) 中的另一个版本构建时 **失败**（包的表中没有的平台的播放器只载入正是为该目标构建的内容）—— 消息会指出是哪个
   配置档以及该怎么做。构建脚本中请检查 `report.summary.result`；
 - 在工程中存在 `Assets/StreamingAssets/ContentLink/<配置档>` 时失败：播放器会把它和构建混在一起；
 - 记录一行：放入了什么、留在服务器上的是什么、自行处理的是什么。
@@ -436,6 +438,8 @@ ContentService.RegisterDirectory(path);                      // Archive = None
 | `output path '…' is inside Assets/ but delivery is …` | 把 *Output path* 移到 `Assets/` 之外（或把 *Delivery* 设为 `Manual`） |
 | `'Assets/StreamingAssets/ContentLink/…' exists in the project` | 删除该文件夹或改名 |
 | `profile name '…' differs from profile '…' only in case or Unicode form` | 给两个配置档之一改名 |
+| `… was built by 6000.6…, whose content format this engine (…) does not read` | 用当前编辑器重新构建内容 —— 见 [Unity 6.6 与 6.7](#unity-66-与-67) |
+| `build manifest '…' lists no loadables and …`（警告，Unity 6.7） | 构建可以加载，但消息中列出的检查被跳过了。请在不清除编辑器构建历史的情况下重新构建 |
 
 ### 从命令行构建
 
@@ -497,7 +501,10 @@ int dir = ContentService.RegisterDirectory(path);                      // Archiv
 ```
 
 两者都返回目录 id（文件夹无法使用时返回 `-1` 并记录一条错误）。同一文件夹注册两次会被拒绝。
-`ContentService.UnregisterDirectory(dir)` 会把它移除 —— 只要它的资源还被持有，就会被拒绝。
+`ContentService.UnregisterDirectory(dir)` 会把它移除 —— 只要它的资源还被持有，就会被拒绝。只要有内容场景正在加载，
+无论来自这个目录还是其他目录，也会被拒绝 —— 此时移除会使引擎崩溃。是否有这样的加载，可用
+`ContentService.HasSceneLoadsInFlight(dir)` 查询。在 Unity 6.7 上，引擎可能会再保留该文件夹一段时间 —— 见
+[Unity 6.6 与 6.7](#unity-66-与-67)。
 
 ### 作用域
 
@@ -676,7 +683,8 @@ else
   `remote.Error` 说明原因。
 - 应用已经自带的归档（`BuiltInDirectory`）会被复制而不是下载。
 - 一个配置档的缓存文件夹 **或** 内置文件夹只注册其中之一，不要两个都注册：引擎会拒绝同一构建的第二个目录。
-- 在文件夹已注册的情况下下载是安全的；更新会在下一次注册该文件夹时生效。
+- 在文件夹已注册的情况下下载是安全的；更新会在下一次注册该文件夹时生效。在 Unity 6.7 上，要在应用运行中注册区域设置或
+  追加包的更新，请先释放本体的资源 —— 见 [Unity 6.6 与 6.7](#unity-66-与-67)。
 - 在编辑器中开启模拟时，检查会直接由工程应答，不发出任何请求。要试真实下载，请关闭模拟。
 - 装着别的配置档构建的缓存文件夹 —— 只差大小写的两个名称在大多数文件系统上是同一个文件夹 —— 不会被当作本配置档的缓存：
   检查会重新下载；离线时不会回退到它，而是在 `remote.Error` 中说明。
@@ -750,12 +758,16 @@ bool SwitchLocale(string code)   // "ko"、"ja"、…… —— 只用本体时�
 {
     localized.Dispose();                                    // 放手旧区域设置的资源
     if (locale >= 0 && !ContentService.UnregisterDirectory(locale))
-        return false;                                       // 仍被某处持有 —— 错误信息会说明是什么
+        return false;                                       // 仍被持有，或有场景正在加载 —— 错误信息会说明是什么
+    locale = -1;                                            // 已经注销 —— 即使下一个注册失败也一样
     locale = code == null ? -1 : ContentService.RegisterDirectory(Dir("MainContent." + code));
     localized = ContentScope.Root.CreateChild("Localized");
     return true;                                            // 重新加载：名称现在以新语言应答
 }
 ```
+
+切换语言时，本体的资源保持加载。本体和它的区域设置要一起构建、一起发布 —— 在 Unity 6.7 上，如果区域设置带着本体资源的
+旧副本，显示的就是那个副本（[Unity 6.6 与 6.7](#unity-66-与-67)）。
 
 使用 Unity 的 Localization 包时，把字符串翻译交给它，并在 `LocalizationSettings.SelectedLocaleChanged` 中调用
 `SwitchLocale`。
@@ -767,6 +779,8 @@ bool SwitchLocale(string code)   // "ko"、"ja"、…… —— 只用本体时�
 
 - 和播放器一样，仍然需要注册。
 - 不会向磁盘写入任何东西。
+- 首次注册时读取根文件夹的文件列表（每 1,000 个资源约 10 ms）。在 Enter Play Mode 设置中关闭域重载后，之后的 Play
+  只在工程发生变化时才重新读取。
 - 在编辑器中，已释放的资源会留在内存里 —— 请关闭模拟来检查内存和释放行为。
 - 不使用归档。要测试真实的构建、归档和下载，请关闭模拟。
 - Play Mode 结束时，控制台会列出你加载过但还没有任何目录表收录的名称：发布前请构建。
@@ -785,6 +799,8 @@ bool SwitchLocale(string code)   // "ko"、"ja"、…… —— 只用本体时�
 - `ContentService.Snapshot(list)` —— 当前持有的每个引用：它的名称、获取时的帧，以及获取的位置
   （`ContentService.CaptureStackTrace = true` 时）
 - `ContentService.LiveAssetCount` —— 当前持有的资源数
+- `ContentService.SnapshotReleasing(list)` —— 已注销但引擎仍保留着的目录（[Unity 6.7](#unity-66-与-67)）；作用域树转储会
+  列出是什么让它们留着
 - `ContentScope.DefaultWarnThreshold` —— 一个作用域持有的资源超过这个数时发出警告
 - 构建窗口显示最近一次构建；控制台每次构建留一行 `[ContentLink] built …`
 
@@ -823,10 +839,34 @@ bool SwitchLocale(string code)   // "ko"、"ja"、…… —— 只用本体时�
   立刻调用 `clone.Scope()`。
 - **引用和名称共用一个槽位。** 释放其中一个也会释放另一个；两个字段需要分别释放时，请使用链接或子作用域。
 - **让内容根目录与 `Resources` 文件夹分开。** 同时位于两者中的文件会以两个名称被构建两次。
-- **不要在内容场景加载过程中停止 Play Mode** —— 无论是否使用 ContentLink，6000.6 编辑器在这种情况下都可能崩溃。
+- **不要在内容场景加载过程中停止 Play Mode** —— 无论是否使用 ContentLink，6.6 和 6.7 编辑器在这种情况下都可能崩溃。
 - **在编辑器中 `Resources.UnloadAsset` 不会卸载任何东西。** 请在播放器中确认 `res:` 资源的释放。
 - **Android 尚未在真机上验证。** 内置的 `Packed` 配置档要用文件 API 从播放器的 StreamingAssets 读取，而文件 API 读不到 APK
   内部。在 Android 上建议使用 `BuiltInAndRemote`：它复制到缓存时用 `UnityWebRequest` 读取自带的构建。
+
+### Unity 6.6 与 6.7
+
+代码在两者上是一样的。不同之处有三点：
+
+**内容只为其中一个版本构建。** 6.7 不能加载用 6.6 构建的内容，6.6 也不能加载用 6.7 构建的内容。更换编辑器后，请重新构建
+所有配置档。另一版本的 `Packed` 内容会在下载任何归档之前被拒绝，并给出说明原因的消息；在 6.7 中注册 6.6 的普通文件夹会
+抛出异常。两个版本的应用同时在用时，请在 CDN 上为每个 Unity 版本各放一个文件夹。
+
+**在 6.7 上，目录之间会共享资源。** 两个已注册的目录带有同一个资源时，加载到的是后注册的那个目录里的 —— 即使它只是因为
+自己的资源用到才带上的。如果两者是在工程的不同时期构建的，用本体的名称也可能得到另一个目录里的旧副本。共享资源的目录要
+一起构建、一起发布。
+
+**在 6.7 上，注销可能稍后才完成。** 区域设置注册期间加载的本体资源，可能来自区域设置的文件夹，这时移除文件夹会销毁该资源。
+因此 `UnregisterDirectory` 会立刻收回名称并返回 `true`，而引擎要等到自区域设置注册以来加载的本体资源全部释放后，才放开
+该文件夹。在那之前：
+
+- 此时 **新加载的** 本体资源也可能来自该文件夹，因此也必须释放。
+- 可以再次注册 **同一个构建** —— 也就是切换回原来的语言。
+- 注册它的 **另一个构建**（例如刚下载的更新）会抛出异常，并指出仍被持有的资源。请在连本体资源也已释放的画面（如标题或加载
+  画面）进行更新。
+- 不要删除或替换该文件夹。在此期间 `ContentRemote.ClearCache` 也会拒绝。
+- 只有通过 ContentLink 加载的内容受到保护，你自己用引擎的 `Loadable<T>` 打开的资源，以及用 `SceneManager.LoadSceneAsync`
+  自行加载的场景不在其内。在该场景加载途中移除文件夹可能使引擎崩溃，因此请通过作用域或 `ContentService` 加载内容场景。
 
 ## 许可证
 

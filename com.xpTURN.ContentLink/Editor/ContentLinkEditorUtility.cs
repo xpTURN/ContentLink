@@ -878,11 +878,20 @@ namespace xpTURN.ContentLink.Editor
             int more = 0;   // the files of the name beyond the first, counted only when they are to be named
             if (style == ContentNameStyle.PathWithExtension)
             {
-                if (decomposed) return 0;   // a path is found in either form (measured on 6000.6): the composed pass has the file, or there is none
                 // A search term that carries an extension finds nothing (measured), so look at the path. The lookup ignores
                 // case and answers with the path on disk, so the name is made again from that path and has to match.
                 var direct = AssetDatabase.LoadMainAssetAtPath(root + "/" + name);
                 var actual = direct != null ? AssetDatabase.GetAssetPath(direct) : null;
+                if (decomposed)   // macOS finds a path in either form: the composed pass has the file. Windows finds it as it is spelled on disk (both measured on 6000.6)
+                {
+                    int leafAt = name.LastIndexOf('/') + 1;
+                    var spelled = name.Substring(0, leafAt) + name.Substring(leafAt).Normalize(System.Text.NormalizationForm.FormD);
+                    if (spelled == name) return 0;
+                    var composedPath = actual;
+                    direct = AssetDatabase.LoadMainAssetAtPath(root + "/" + spelled);
+                    actual = direct != null ? AssetDatabase.GetAssetPath(direct) : null;
+                    if (actual == composedPath) return 0;
+                }
                 if (actual == null || AssetDatabase.IsValidFolder(actual) || !IsUnder(root, actual) || ToName(root, actual, ContentNameStyle.PathWithExtension) != name || direct is ContentCatalog) return 0;
                 file = actual;
             }

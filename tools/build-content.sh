@@ -21,7 +21,11 @@
 #   `profile all` no profile override is allowed; contentVersion belongs to the run and is accepted there too. No
 #   profile = the active one.
 #
-# Defaults: project samples/LinkSample (relative to the ContentLink root) · target StandaloneOSX · log Logs/build-content.log
+# Defaults: project samples/LinkSample (relative to the ContentLink root) · target StandaloneOSX on macOS and
+# StandaloneWindows64 on Windows · log Logs/build-content.log
+#
+# Runs on macOS and on Windows in Git Bash. Content belongs to a build target, not to a scripting backend: a Mono and
+# an IL2CPP player of the target load the same build (measured on StandaloneWindows64: the files are the same).
 #
 # Exit code: Unity's — 0 when the build succeeded, 1 when the build failed or an option was wrong
 # (ContentBuildCLI calls EditorApplication.Exit(1)), 2 when this script refused to start, 142 when the editor
@@ -32,7 +36,7 @@
 # crash or a stopped run) is not a refusal: the editor takes it over.
 #
 # Environment variables:
-#   UNITY_PATH        Override the Unity executable path (default: Hub 6000.6.7f1)
+#   UNITY_PATH        Override the Unity executable path (default: Hub 6000.6.8f1)
 #   UNITY_TIMEOUT     Outer limit of the editor run in seconds (default: 3600; 0 = none)
 
 set -uo pipefail
@@ -40,11 +44,23 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-UNITY_VERSION="6000.6.7f1"
-UNITY_PATH="${UNITY_PATH:-/Applications/Unity/Hub/Editor/${UNITY_VERSION}/Unity.app/Contents/MacOS/Unity}"
+UNITY_VERSION="6000.6.8f1"
+# The machine: the default target, where the Hub keeps its editors, and how a path is handed to one
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    HOST=windows; TARGET="StandaloneWindows64"
+    UNITY_PATH="${UNITY_PATH:-$(cygpath -u "${PROGRAMFILES}")/Unity/Hub/Editor/${UNITY_VERSION}/Editor/Unity.exe}"
+    native_path() { cygpath -w "$1"; }
+    # An editor holds its lock file open, and Windows does not open it for writing meanwhile.
+    project_is_open() { [[ -f "$1/Temp/UnityLockfile" ]] && ! { : >> "$1/Temp/UnityLockfile"; } 2>/dev/null; } ;;
+  *)
+    HOST=macos; TARGET="StandaloneOSX"
+    UNITY_PATH="${UNITY_PATH:-/Applications/Unity/Hub/Editor/${UNITY_VERSION}/Unity.app/Contents/MacOS/Unity}"
+    native_path() { echo "$1"; }
+    project_is_open() { lsof -t "$1/Temp/UnityLockfile" >/dev/null 2>&1; } ;;
+esac
 UNITY_TIMEOUT="${UNITY_TIMEOUT:-3600}"
 PROJECT="${REPO_ROOT}/samples/LinkSample"
-TARGET="StandaloneOSX"
 LOG="${REPO_ROOT}/Logs/build-content.log"
 METHOD="Build"
 CL_ARGS=()
@@ -78,7 +94,7 @@ if [[ ! -x "${UNITY_PATH}" ]]; then
   exit 2
 fi
 
-if lsof -t "${PROJECT}/Temp/UnityLockfile" >/dev/null 2>&1; then
+if project_is_open "${PROJECT}"; then
   echo "refusing to start: ${PROJECT} is open in another editor instance (it holds Temp/UnityLockfile)." >&2
   echo "  Batch mode needs the project lock. Close the editor." >&2
   exit 2
@@ -88,15 +104,36 @@ mkdir -p "$(dirname "${LOG}")"
 echo "▶ ContentLink ${METHOD} · project ${PROJECT} · target ${TARGET} · ${#CL_ARGS[@]} option value(s)"
 echo "  log: ${LOG}"
 
+# run_editor <command…> — cut off after UNITY_TIMEOUT seconds (exit 142): by perl's alarm, or by a watch on Windows,
+# where the alarm does not reach a native process.
+run_editor() {
+  if [[ "${HOST}" != windows ]]; then
+    perl -e 'alarm shift; exec @ARGV' "${UNITY_TIMEOUT}" "$@"
+    return
+  fi
+  local start=${SECONDS} pid
+  "$@" &
+  pid=$!
+  while kill -0 "${pid}" 2>/dev/null; do
+    sleep 1
+    if [[ ${UNITY_TIMEOUT} -gt 0 && $(( SECONDS - start )) -ge ${UNITY_TIMEOUT} ]]; then
+      kill -9 "${pid}" 2>/dev/null; disown "${pid}" 2>/dev/null; return 142
+    fi
+  done
+  wait "${pid}"
+}
+
+LOG_ARG="${LOG}"
+[[ "${LOG}" == - ]] || LOG_ARG="$(native_path "${LOG}")"   # `-l -` logs to stdout
+
 # ${CL_ARGS[@]+…} below: bash < 4.4 calls an empty array unbound under set -u
-# perl's alarm cuts the editor off after UNITY_TIMEOUT seconds (exit 142).
-perl -e 'alarm shift; exec @ARGV' "${UNITY_TIMEOUT}" "${UNITY_PATH}" \
+run_editor "${UNITY_PATH}" \
   -batchmode \
   -nographics \
   -quit \
-  -projectPath "${PROJECT}" \
+  -projectPath "$(native_path "${PROJECT}")" \
   -buildTarget "${TARGET}" \
-  -logFile "${LOG}" \
+  -logFile "${LOG_ARG}" \
   -executeMethod "xpTURN.ContentLink.Editor.ContentBuildCLI.${METHOD}" \
   ${CL_ARGS[@]+"${CL_ARGS[@]}"}
 rc=$?

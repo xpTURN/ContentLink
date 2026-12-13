@@ -28,7 +28,7 @@ namespace xpTURN.ContentLink.Editor
         public ArchiveGroup(string name, IReadOnlyList<string> files) { Name = name; Files = files; }
     }
 
-    /// <summary>A catalog entry the engine built: which catalog it came from, its name, its object-id hash and the serialized file on disk that holds it (null when the manifest did not say).</summary>
+    /// <summary>A catalog entry the engine built: which catalog it came from, its name, its key in the manifest's Loadables (<see cref="ContentBuildRunner.ObjectIdHash"/>) and the serialized file on disk that holds it (null when the manifest did not say).</summary>
     public readonly struct LoadableInfo
     {
         public readonly string Catalog;
@@ -53,7 +53,7 @@ namespace xpTURN.ContentLink.Editor
         public IReadOnlyList<string> ManifestFiles;
         /// <summary>The parsed manifest — null when it was not a shape the package knows. ContentHash links a serialized file to its file on disk.</summary>
         public ContentBuildManifest Manifest;
-        /// <summary>Catalog entries the engine built, with their catalog and, where the manifest says, their file on disk.</summary>
+        /// <summary>Catalog entries the engine built, with their catalog and, where the manifest says, their file on disk. Empty when the manifest's loadables are not known.</summary>
         public IReadOnlyList<LoadableInfo> Loadables;
 
         public long SizeOf(string file) => Sizes != null && Sizes.TryGetValue(file, out var size) ? size : 0;

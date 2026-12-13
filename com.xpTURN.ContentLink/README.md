@@ -2,10 +2,10 @@
 [![Unity 6.6+](https://img.shields.io/badge/unity-6.6%2B-blue.svg)](https://unity3d.com/get-unity/download)
 [![License: Apache License Version 2.0](https://img.shields.io/badge/License-Apache-brightgreen.svg)](https://github.com/xpTURN/Klotho/blob/main/LICENSE)
 
-ContentLink is a complete content workflow for Unity 6.6, built on the engine's **content directories**. A content
-directory is a folder of built assets that a player registers and loads from at run time. ContentLink takes an asset
-from your project folder to the screen. You refer to it **by name**, build it, ship it inside the player or from a
-CDN, and load it from a script or an inspector field. When whatever loaded it goes away, it is released by itself.
+ContentLink is a complete content workflow for Unity 6.6 and 6.7, built on the engine's **content directories**. A
+content directory is a folder of built assets that a player registers and loads from at run time. ContentLink takes an
+asset from your project folder to the screen. You refer to it **by name**, build it, ship it inside the player or from
+a CDN, and load it from a script or an inspector field. When whatever loaded it goes away, it is released by itself.
 
 ```csharp
 public class ItemView : MonoBehaviour
@@ -59,7 +59,7 @@ public class ItemView : MonoBehaviour
 | **Release** | Automatic: every load belongs to a **scope** (a GameObject, a scene, the app, or one you create) and goes when it ends |
 | **Inspect** | A scope tree dump, live reference snapshots, and a warning naming any scope you forgot to end |
 
-The only dependency is Unity 6000.6.
+The only dependency is Unity: 6.6 (6000.6) or 6.7 (6000.7).
 
 ## Install
 
@@ -224,6 +224,8 @@ folder there.
   build wrote.
 - **A content directory is built for one platform** — the one active in the editor. Switch the platform, then build the
   content again.
+- **Content is built for one Unity version line.** After moving the project from Unity 6.6 to 6.7, build every profile
+  again — see [Unity 6.6 and 6.7](#unity-66-and-67).
 
 ### Step 6 — Check the build in the editor (optional)
 
@@ -391,9 +393,9 @@ The player build:
 - ships the profiles' **last builds**: build the content before the player (in CI: `tools/build-content.sh`, then the
   player build);
 - **fails** when a built-in profile has no build, was built before its delivery was set, holds another profile's build,
-  failed in a post-processor, was built with another archive mode, or was built for another platform or a newer
-  engine (a player for a platform the package does not list ships only content built for that very target) — the
-  message names the profile and what to do. In build scripts check `report.summary.result`;
+  failed in a post-processor, was built with another archive mode, or was built for another platform, by a newer
+  engine or by the other of [Unity 6.6 and 6.7](#unity-66-and-67) (a player for a platform the package does not list
+  ships only content built for that very target) — the message names the profile and what to do. In build scripts check `report.summary.result`;
 - fails when `Assets/StreamingAssets/ContentLink/<profile>` exists in the project: the player would merge it with the
   build;
 - logs one line: what it ships, what stays on the server, what is manual.
@@ -459,6 +461,8 @@ pack `Remote`. Keep what the packs share in the base and load it by name.
 | `output path '…' is inside Assets/ but delivery is …` | Move *Output path* outside `Assets/` (or set *Delivery* to `Manual`) |
 | `'Assets/StreamingAssets/ContentLink/…' exists in the project` | Remove or rename that folder |
 | `profile name '…' differs from profile '…' only in case or Unicode form` | Rename one of the two profiles |
+| `… was built by 6000.6…, whose content format this engine (…) does not read` | Build the content again with this editor — see [Unity 6.6 and 6.7](#unity-66-and-67) |
+| `build manifest '…' lists no loadables and …` (warning, Unity 6.7) | The build loads, but the checks the message lists were skipped. Build again without clearing the editor's build history |
 
 ### Building from the command line
 
@@ -522,7 +526,9 @@ int dir = ContentService.RegisterDirectory(path);                      // Archiv
 
 Both return a directory id (`-1` and one logged error when the folder cannot be used). Registering the same folder
 twice is refused. `ContentService.UnregisterDirectory(dir)` takes it away again — refused while one of its assets
-is still held.
+is still held, and while any content scene is loading, from this directory or another: the engine crashes otherwise.
+`ContentService.HasSceneLoadsInFlight(dir)` says whether such a load is running. On Unity 6.7 the engine may keep the
+folder a while longer — see [Unity 6.6 and 6.7](#unity-66-and-67).
 
 ### Scopes
 
@@ -708,7 +714,9 @@ else
 - An archive the app already ships (`BuiltInDirectory`) is copied instead of downloaded.
 - Register the cache folder **or** the built-in folder of a profile, never both: the engine refuses a second directory
   of the same build.
-- A download while the folder is registered is safe; it takes effect the next time the folder is registered.
+- A download while the folder is registered is safe; it takes effect the next time the folder is registered. To
+  register an update of a locale or a pack while the app runs on Unity 6.7, release the base's assets first — see
+  [Unity 6.6 and 6.7](#unity-66-and-67).
 - In the editor with the simulation on, the check answers from the project without any request. Turn the simulation
   off to try real downloads.
 - A cache folder that holds another profile's build — two profile names that differ only in case share one folder on
@@ -787,12 +795,17 @@ bool SwitchLocale(string code)   // "ko", "ja", … — null for the base alone
 {
     localized.Dispose();                                    // let go of the old locale's assets
     if (locale >= 0 && !ContentService.UnregisterDirectory(locale))
-        return false;                                       // still held somewhere — the error says what
+        return false;                                       // still held, or a scene is loading — the error says what
+    locale = -1;                                            // gone, even if registering the next one throws
     locale = code == null ? -1 : ContentService.RegisterDirectory(Dir("MainContent." + code));
     localized = ContentScope.Root.CreateChild("Localized");
     return true;                                            // load again: names now answer in the new language
 }
 ```
+
+The base's assets stay loaded through a switch. Build the base and its locales together, and ship them together — on
+Unity 6.7 a locale that carries an older copy of a base asset shows that copy
+([Unity 6.6 and 6.7](#unity-66-and-67)).
 
 With Unity's Localization package, let it translate strings and call `SwitchLocale` from
 `LocalizationSettings.SelectedLocaleChanged`.
@@ -805,6 +818,8 @@ folder does not even have to exist.
 
 - Registration is still required, as in a player.
 - Nothing is written to disk.
+- The root's files are read at the first registration, about 10 ms for 1,000 assets. With domain reload turned off in the
+  Enter Play Mode settings, the next Play reads them again only if the project changed.
 - Released assets stay in memory in the editor — check memory and release behaviour with the simulation off.
 - Archives are not used. Turn the simulation off to test a real build, its archives and downloads.
 - When Play Mode ends, the console lists names you loaded that no catalog has yet: build before you ship them.
@@ -823,6 +838,8 @@ folder does not even have to exist.
 - `ContentService.Snapshot(list)` — every reference held right now: its name, the frame it was taken, and where (with
   `ContentService.CaptureStackTrace = true`)
 - `ContentService.LiveAssetCount` — how many assets are held
+- `ContentService.SnapshotReleasing(list)` — directories you unregistered that the engine still keeps
+  ([Unity 6.7](#unity-66-and-67)); the scope tree dump names what holds each
 - `ContentScope.DefaultWarnThreshold` — warn when one scope holds more than this many assets
 - The build window shows the last build; the console has one `[ContentLink] built …` line per build
 
@@ -863,12 +880,40 @@ keeps its GUID).
 - **A reference and a name share a slot.** Releasing one releases the other; use a link or a child scope when two
   fields must be released separately.
 - **Keep content roots and `Resources` folders apart.** A file in both is built twice, under two names.
-- **Don't stop Play Mode while a content scene is still loading** — the 6000.6 editor can crash in that case, with or
-  without ContentLink.
+- **Don't stop Play Mode while a content scene is still loading** — the 6.6 and 6.7 editors can crash in that case, with
+  or without ContentLink.
 - **In the editor `Resources.UnloadAsset` unloads nothing.** Check the release of `res:` assets in a player.
 - **Android, not verified on a device.** A built-in `Packed` profile is read from the player's StreamingAssets with file
   APIs, which do not reach inside the APK. Prefer `BuiltInAndRemote` there: its copy into the cache reads the shipped
   build with `UnityWebRequest`.
+
+### Unity 6.6 and 6.7
+
+Your code is the same on both. Three things differ:
+
+**Content is built for one of them.** 6.7 does not load content built with 6.6, and 6.6 does not load content built
+with 6.7. Build every profile again after changing the editor. `Packed` content of the other version is refused with a message —
+before any archive is downloaded — and registering a plain 6.6 folder in 6.7 throws. On a CDN, keep a folder for each
+Unity version while apps of both are in use.
+
+**On 6.7, directories share their assets.** When two registered directories carry the same asset, a load gets it from
+the one registered last — even if that one carries it only because its own assets use it. If the two were built from
+different states of the project, the base's name can give the other directory's older copy. Build directories that
+share assets together, and ship them together.
+
+**On 6.7, unregistering may finish later.** A base asset loaded while a locale was registered may come from the
+locale's folder, and removing the folder would destroy it. So `UnregisterDirectory` takes the names away and returns
+`true`, and the engine lets go of the folder once every base asset loaded since the locale was registered is released.
+Until then:
+
+- A base asset you **load now** may come from that folder too, so it has to be released as well.
+- Registering the **same build** again works — switching back to a language.
+- Registering **another build** of it, such as an update just downloaded, throws and names what is still held. Update
+  on a screen that has released the base's assets too, such as the title or a loading screen.
+- Do not delete or replace the folder. `ContentRemote.ClearCache` refuses while it is kept.
+- Only what ContentLink loaded is protected, not an asset you opened yourself through the engine's `Loadable<T>`, nor a
+  scene you are loading with `SceneManager.LoadSceneAsync`: letting go of the folder during that load can crash the
+  engine. Load content scenes through a scope or `ContentService`.
 
 ## License
 

@@ -342,12 +342,18 @@ namespace xpTURN.ContentLink.Editor
             return path == assets || path.StartsWith(assets + "/", StringComparison.Ordinal);
         }
 
-        /// <summary>The object-id hash the manifest keys loadables by, taken from the id's string form; null when the form is not the one we know.</summary>
+        /// <summary>
+        /// The key <see cref="ContentBuildManifest.Loadables"/> has for this id: the object-id hash its string form shows (6000.6), or, where it
+        /// shows none (6000.7), "&lt;asset GUID&gt;:&lt;local id&gt;". Null when the id gives neither.
+        /// </summary>
         public static string ObjectIdHash(LoadableObjectId id)
         {
             var m = s_Oid.Match(id.ToString());
-            return m.Success ? m.Groups[1].Value : null;
+            if (m.Success) return m.Groups[1].Value;
+            return LoadableObjectIdEditorUtility.TryDeconstructLoadableObjectId(id, out var guid, out long localId, out _) ? ContentBuildManifest.KeyOf(guid.ToString(), localId) : null;
         }
+
+        const int k_Few = 5;   // names shown in a message; the rest are counted
 
         /// <summary>
         /// A build carries as load targets what its catalogs name, and — with no name — whatever its content, or an asset that content
@@ -356,11 +362,12 @@ namespace xpTURN.ContentLink.Editor
         /// registered, the one registered later serves it, and unregistering that one unloads it under its holder — a whole scene too
         /// (measured). Every catalog that names one gets its own error. One that no catalog names is a warning: an asset loads by its id only.
         /// The catalogs are read as they are saved: <see cref="BuildAll"/> updates every profile's first. False with the reasons added to
-        /// <paramref name="errors"/>. Without a manifest (an Engine archive keeps it inside) nothing is checked.
+        /// <paramref name="errors"/>. Without a manifest (an Engine archive keeps it inside) nothing is checked; without its loadables, the
+        /// scenes only.
         /// </summary>
         internal static bool CheckLoadTargets(ContentBuildManifest manifest, string sourceRoot, IReadOnlyList<string> catalogPaths, List<string> errors)
         {
-            if (manifest?.Loadables == null) return true;
+            if (manifest == null) return true;
             var own = new HashSet<string>(catalogPaths, StringComparer.Ordinal);
             var named = new HashSet<string>(StringComparer.Ordinal);
             var namedScenes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -373,7 +380,7 @@ namespace xpTURN.ContentLink.Editor
                 foreach (var scene in catalog.Scenes) if (!string.IsNullOrEmpty(scene.guid)) namedScenes.Add(scene.guid);
             }
             var unnamed = new List<string>();
-            foreach (var loadable in manifest.Loadables)
+            foreach (var loadable in manifest.Loadables ?? Array.Empty<ContentBuildManifest.LoadableData>())
                 if (loadable != null && !string.IsNullOrEmpty(loadable.ObjectIdHash) && !named.Contains(loadable.ObjectIdHash)) unnamed.Add(loadable.ObjectIdHash);
             var unnamedScenes = new List<ContentBuildManifest.LoadableSceneData>();
             if (manifest.LoadableScenes != null)
@@ -422,12 +429,26 @@ namespace xpTURN.ContentLink.Editor
             }
             var loose = new List<string>();
             foreach (var scene in unnamedScenes) if (!claimed.Contains(scene.GUID)) loose.Add($"scene '{scene.Path}'");
-            foreach (var hash in unnamed) if (!claimed.Contains(hash)) loose.Add("oid-" + hash);
+            foreach (var hash in unnamed) if (!claimed.Contains(hash)) loose.Add(loose.Count < k_Few ? Shown(hash) : hash);   // the rest are only counted
             if (loose.Count > 0)
                 Debug.LogWarning($"[ContentLink] content under '{sourceRoot}', or an asset it references, holds the LoadableObjectId or LoadableSceneId of {loose.Count} load target(s) no catalog of this project names as it is saved now — {Few(loose)}: the build carries them with no name — an asset loads by that id only, and a scene does not load through ContentService. A profile whose catalog is out of date names nothing yet: build every profile together, which updates every catalog first.");
             return !refused;
 
-            static string Few(List<string> list) => list.Count <= 5 ? string.Join(", ", list) : string.Join(", ", list.GetRange(0, 5)) + $" and {list.Count - 5} more";
+            static string Shown(string key)
+            {
+                var guid = ContentBuildManifest.GuidOfKey(key);
+                if (guid == null) return "oid-" + key;
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                if (string.IsNullOrEmpty(path)) return key;
+                if (Is(AssetDatabase.LoadMainAssetAtPath(path))) return $"'{path}'";
+                foreach (var sub in AssetDatabase.LoadAllAssetRepresentationsAtPath(path))
+                    if (Is(sub)) return $"'{path}[{sub.name}]'";
+                return $"'{path}' (local id {key.Substring(guid.Length + 1)})";   // a hidden sub-asset, a child or a component of a prefab, a built-in resource
+
+                bool Is(UnityEngine.Object o) => o != null && ObjectIdHash(LoadableObjectIdEditorUtility.CreateLoadableObjectId(o)) == key;
+            }
+
+            static string Few(List<string> list) => list.Count <= k_Few ? string.Join(", ", list) : string.Join(", ", list.GetRange(0, k_Few)) + $" and {list.Count - k_Few} more";
         }
 
         // ───────────── post-processors ─────────────
@@ -514,10 +535,10 @@ namespace xpTURN.ContentLink.Editor
             result.ManifestPath = manifestPath;
             if (result.Manifest?.Loadables == null) return;
 
-            // The manifest keys loadables by the hash LoadableObjectId prints as "oid-…" — that link holds (measured).
-            // A loadable's file on disk is SerializedFiles[SerializedFile].ContentHash + ".cf" (measured on 6000.6);
+            // The manifest keys loadables by what ObjectIdHash gives for an entry's id — that link holds (measured on 6000.6 and 6000.7).
+            // A loadable's file on disk is SerializedFiles[SerializedFile].ContentHash + ".cf" (measured on both);
             // SerializedFiles[i].ID is only the name other files reference it by.
-            var fileOf = new Dictionary<string, string>(StringComparer.Ordinal);   // oid hash → file on disk (or null)
+            var fileOf = new Dictionary<string, string>(StringComparer.Ordinal);   // loadable key → file on disk (or null)
             var onDisk = new HashSet<string>(files, StringComparer.Ordinal);
             foreach (var loadable in result.Manifest.Loadables)
             {

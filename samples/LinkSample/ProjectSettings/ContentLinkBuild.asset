@@ -28,7 +28,7 @@ MonoBehaviour:
     CleanBuildCache: 0
     DisableWriteTypeTree: 0
     FailBuildWhenErrorsLogged: 1
-    Target: 2
+    Target: -2
     PostProcessors: []
     Partitioner: 
   m_ActiveName: Main
