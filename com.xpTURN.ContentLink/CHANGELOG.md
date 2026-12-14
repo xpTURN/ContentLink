@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.1] - 2026-12-14
+
+No code or API changes: `Runtime` and `Editor` are the same as in 0.6.0. The package now carries its Unity tests, which
+stay off in a project that imports it.
+
+### Changed
+- The Unity tests are in the package, under `Tests`, and compile only with the scripting define
+  `XPTURN_CONTENTLINK_TESTS`: a project that imports the package does not compile them. They need the fixtures of
+  `tests/LinkTests.6000.6` and `tests/LinkTests.6000.7`, which share this one copy of the test code and keep a copy of
+  the fixtures each.
+
 ## [0.6.0] - 2026-12-13
 
 Unity 6.7: the package builds and loads content on 6000.7 as well as 6000.6, with one API on both. **Content built with

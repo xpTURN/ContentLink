@@ -86,8 +86,8 @@ jobs:
       - name: Check .meta sidecars
         run: .github/scripts/check-asset-sidecars.sh
 
-      # One test project per editor line, each with its own copy of the tests.
-      - name: Check that the Unity test projects carry the same tests
+      # One test project per editor line, each with its own copy of the fixtures.
+      - name: Check that the Unity test projects carry the same fixtures
         run: tools/check-linktests-sync.sh
 
   version-check:

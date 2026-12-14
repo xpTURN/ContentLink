@@ -888,6 +888,9 @@ keeps its GUID).
 - **Android, not verified on a device.** A built-in `Packed` profile is read from the player's StreamingAssets with file
   APIs, which do not reach inside the APK. Prefer `BuiltInAndRemote` there: its copy into the cache reads the shipped
   build with `UnityWebRequest`.
+- **The package's tests are off in your project.** The code under `Tests` compiles only with the scripting define
+  `XPTURN_CONTENTLINK_TESTS`, and it needs the fixtures of the repository's test projects (`tests/LinkTests.*`): run it
+  there, with `tools/run-all-tests.sh`.
 
 ### Unity 6.6 and 6.7
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 #
-# check-linktests-sync.sh — the Unity test projects carry the same tests and fixtures.
+# check-linktests-sync.sh — the Unity test projects carry the same fixtures.
 #
-# tests/LinkTests.<major.minor> is one project per editor line, and each carries its own copy of the tests
-# (Assets/Test*) and of the fixture package (Packages/com.xpturn.contentlink.tests.resources). A change made in one
-# copy only would leave the other editor untested, so this compares the files git tracks or would track: the same
+# tests/LinkTests.<major.minor> is one project per editor line. The test code is one copy, in the package
+# (com.xpTURN.ContentLink/Tests); the fixtures are a copy in each project (Assets/Test*, and the package
+# Packages/com.xpturn.contentlink.tests.resources), because an editor writes into them. A change made in one copy only
+# would test the editors against different content, so this compares the files git tracks or would track: the same
 # paths, the same bytes — .meta GUIDs included. A material's "version:" line is left out: each editor writes its own.
 #
 # Usage:
@@ -41,7 +42,7 @@ def content(project, name):
 first, problems = projects[0], []
 base = files(first)
 if not base:
-    print(f"{first} holds no tests", file=sys.stderr)
+    print(f"{first} holds no fixtures", file=sys.stderr)
     sys.exit(2)
 for other in projects[1:]:
     theirs = files(other)
@@ -49,9 +50,9 @@ for other in projects[1:]:
     problems += [f"only in {other}: {n}" for n in sorted(theirs - base)]
     problems += [f"{first} and {other} differ: {n}" for n in sorted(base & theirs) if content(first, n) != content(other, n)]
 if problems:
-    print("The Unity test projects do not carry the same tests — make the change in every copy:", file=sys.stderr)
+    print("The Unity test projects do not carry the same fixtures — make the change in every copy:", file=sys.stderr)
     for p in problems:
         print("  " + p, file=sys.stderr)
     sys.exit(1)
-print(f"{len(base)} test file(s) are the same in {', '.join(projects)}.")
+print(f"{len(base)} fixture file(s) are the same in {', '.join(projects)}.")
 PY

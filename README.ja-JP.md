@@ -894,6 +894,9 @@ GUID は保たれます）。
 - **Android は実機で確かめていません。** 組み込みの `Packed` プロファイルはプレイヤーの StreamingAssets からファイル API で
   読みますが、それは APK の中に届きません。Android では `BuiltInAndRemote` を勧めます: キャッシュへのコピーが同梱された
   ビルドを `UnityWebRequest` で読みます。
+- **パッケージのテストは、あなたのプロジェクトでは無効です。** `Tests` の下のコードは、スクリプティング定義
+  `XPTURN_CONTENTLINK_TESTS` があるときだけコンパイルされ、リポジトリのテストプロジェクト(`tests/LinkTests.*`)にある
+  アセットを必要とします。そこで `tools/run-all-tests.sh` を使って実行してください。
 
 ### Unity 6.6 と 6.7
 

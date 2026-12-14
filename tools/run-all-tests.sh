@@ -18,8 +18,9 @@
 # every PlayMode fixture's prebuild hook only validates. The Unity projects must not be
 # open in another editor instance (batch mode needs the project lock).
 #
-# The projects carry the same tests: tools/check-linktests-sync.sh runs before the Unity
-# suites, and a difference fails the run. A project is run only by the editor version it is
+# The projects share the test code, which is in the package (com.xpTURN.ContentLink/Tests) and compiles only with
+# the scripting define XPTURN_CONTENTLINK_TESTS (their Assets/csc.rsp). Each has its own copy of the
+# fixtures: tools/check-linktests-sync.sh runs before the Unity suites, and a difference fails the run. A project is run only by the editor version it is
 # saved with (ProjectSettings/ProjectVersion.txt); with another one its suites fail without
 # starting an editor, which would upgrade the project.
 #
@@ -235,7 +236,7 @@ editor_version() { "$1" -version 2>/dev/null | tr -d '\r' | grep -oE '^[0-9]+\.[
 
 run_unity_tests() {
   local overall=0 line version saved actual
-  section "Unity test projects carry the same tests (tools/check-linktests-sync.sh)"
+  section "Unity test projects carry the same fixtures (tools/check-linktests-sync.sh)"
   "${SCRIPT_DIR}/check-linktests-sync.sh" || overall=1
 
   for line in "${UNITY_LINES[@]}"; do

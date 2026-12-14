@@ -872,6 +872,9 @@ Unity Localization 패키지를 쓴다면 문자열 번역은 그 패키지에 �
 - **Android 는 실기에서 확인하지 않았습니다.** 내장 `Packed` 프로파일은 플레이어의 StreamingAssets 에서 파일 API 로
   읽는데, 그것은 APK 안에 닿지 않습니다. Android 에서는 `BuiltInAndRemote` 를 권합니다: 캐시로의 복사가 실린 빌드를
   `UnityWebRequest` 로 읽습니다.
+- **패키지의 시험은 여러분의 프로젝트에서 꺼져 있습니다.** `Tests` 아래의 코드는 스크립팅 정의
+  `XPTURN_CONTENTLINK_TESTS` 가 있을 때만 컴파일되고, 저장소의 시험 프로젝트(`tests/LinkTests.*`)에 든 에셋이 있어야
+  합니다. 그곳에서 `tools/run-all-tests.sh` 로 돌리세요.
 
 ### Unity 6.6 과 6.7
 

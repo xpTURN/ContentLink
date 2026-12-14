@@ -843,6 +843,8 @@ bool SwitchLocale(string code)   // "ko"、"ja"、…… —— 只用本体时�
 - **在编辑器中 `Resources.UnloadAsset` 不会卸载任何东西。** 请在播放器中确认 `res:` 资源的释放。
 - **Android 尚未在真机上验证。** 内置的 `Packed` 配置档要用文件 API 从播放器的 StreamingAssets 读取，而文件 API 读不到 APK
   内部。在 Android 上建议使用 `BuiltInAndRemote`：它复制到缓存时用 `UnityWebRequest` 读取自带的构建。
+- **包自带的测试在你的项目中是关闭的。** `Tests` 下的代码只有在定义了脚本宏 `XPTURN_CONTENTLINK_TESTS` 时才会编译，
+  并且需要仓库中测试项目（`tests/LinkTests.*`）里的资源：请在那里用 `tools/run-all-tests.sh` 运行。
 
 ### Unity 6.6 与 6.7
 
